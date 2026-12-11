@@ -82,6 +82,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         ShizukuHelper.init(this);
         showTab(0);
+        checkUpdates();
         askNotifications();
     }
 
@@ -149,6 +150,10 @@ public class MainActivity extends Activity {
     private String lastIconPkg = "";
     private boolean shizukuPollArmed;
     private boolean shizukuPermAsked;
+    private boolean updateChecked;
+    private static final String CURRENT_VERSION = "0.6.1";
+    private static final String RELEASES_API =
+            "https://api.github.com/repos/ShadowBonn21/lyricbridge/releases/latest";
     private LinearLayout warnBlock;
 
     private void refreshPlayerUi() {
@@ -227,6 +232,80 @@ public class MainActivity extends Activity {
         }
         long sec = ms / 1000;
         return String.format(java.util.Locale.US, "%d:%02d", sec / 60, sec % 60);
+    }
+
+    /** Автопроверка обновлений при запуске. */
+    private void checkUpdates() {
+        if (updateChecked) {
+            return;
+        }
+        updateChecked = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    String body = LyricsApi.get(RELEASES_API);
+                    if (body == null) {
+                        return;
+                    }
+                    final String tag = LyricsApi.jsonString(body, "tag_name");
+                    final String url = LyricsApi.jsonString(body, "html_url");
+                    if (tag == null || url == null) {
+                        return;
+                    }
+                    if (!isNewer(tag, CURRENT_VERSION)) {
+                        return;
+                    }
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showUpdateDialog(tag.replaceFirst("^v", ""), url);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "update-check").start();
+    }
+
+    /** Сравнение версий вида 0.6.1 / v0.7. */
+    private static boolean isNewer(String remote, String current) {
+        String a = remote == null ? "" : remote.replaceFirst("^v", "").trim();
+        String b = current == null ? "" : current.replaceFirst("^v", "").trim();
+        String[] pa = a.split("\\.");
+        String[] pb = b.split("\\.");
+        int n = Math.max(pa.length, pb.length);
+        for (int i = 0; i < n; i++) {
+            int x = 0;
+            int y = 0;
+            try {
+                x = i < pa.length ? Integer.parseInt(pa[i].replaceAll("[^0-9].*$", "")) : 0;
+            } catch (Throwable ignored) {
+            }
+            try {
+                y = i < pb.length ? Integer.parseInt(pb[i].replaceAll("[^0-9].*$", "")) : 0;
+            } catch (Throwable ignored) {
+            }
+            if (x != y) {
+                return x > y;
+            }
+        }
+        return false;
+    }
+
+    private void showUpdateDialog(String version, final String url) {
+        new AlertDialog.Builder(this)
+                .setTitle(t("Доступно обновление", "Update available"))
+                .setMessage(t("Вышла версия " + version + ". Скачать новую сборку?",
+                        "Version " + version + " is available. Download it?"))
+                .setPositiveButton(t("Скачать", "Download"), (d, w) -> {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+                    } catch (Throwable ignored) {
+                    }
+                })
+                .setNegativeButton(t("Позже", "Later"), null)
+                .show();
     }
 
     private void buildLyricsTab() {
