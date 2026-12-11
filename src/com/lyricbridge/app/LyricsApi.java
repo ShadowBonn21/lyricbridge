@@ -81,7 +81,7 @@ public final class LyricsApi {
         }
     }
 
-    private static String get(String spec) {
+    static String get(String spec) {
         HttpURLConnection c = null;
         try {
             c = (HttpURLConnection) new URL(spec).openConnection();
@@ -112,6 +112,34 @@ public final class LyricsApi {
                 c.disconnect();
             }
         }
+    }
+
+    /** Сырые JSON-объекты по произвольному поисковому запросу. */
+    static List<String> searchObjectsRaw(String query) {
+        List<String> out = new ArrayList<>();
+        String body = get("https://lrclib.net/api/search?q=" + enc(query == null ? "" : query.trim()));
+        if (body != null) {
+            out.addAll(splitObjects(body));
+        }
+        return out;
+    }
+
+    /** Сырые JSON-объекты из поиска lrclib (для ручного выбора текста). */
+    static List<String> searchObjects(String artist, String title) {
+        List<String> out = new ArrayList<>();
+        String q = (artist == null ? "" : artist) + " " + (title == null ? "" : title);
+        String body = get("https://lrclib.net/api/search?q=" + enc(q.trim()));
+        if (body != null) {
+            out.addAll(splitObjects(body));
+        }
+        if (out.isEmpty()) {
+            String b2 = get("https://lrclib.net/api/search?track_name=" + enc(title == null ? "" : title)
+                    + (artist == null || artist.isEmpty() ? "" : "&artist_name=" + enc(artist)));
+            if (b2 != null) {
+                out.addAll(splitObjects(b2));
+            }
+        }
+        return out;
     }
 
     /** Разбивает JSON-массив на отдельные объекты (с учётом строк и экранирования). */

@@ -30,6 +30,24 @@ public class MediaListener extends NotificationListenerService
     private static final String TAG = "LyricBridge";
     /** true, когда служба реально подключена системой (для статуса в UI). */
     public static volatile boolean connected;
+    public static volatile String snapArtist = "";
+    public static volatile String snapTitle = "";
+    public static volatile long snapDurSec;
+    public static volatile String snapPackage = "";
+    public static volatile long snapPosMs;
+    public static volatile long snapWallMs;
+    public static volatile boolean snapPlaying;
+    public static volatile android.graphics.Bitmap snapArt;
+    private static volatile MediaListener instance;
+    private volatile String lastSessionLrc;
+
+    /** Принудительно перечитать текст (после выбора в интерфейсе). */
+    public static void reload() {
+        MediaListener l = instance;
+        if (l != null) {
+            l.restartAsNewSong();
+        }
+    }
     private static final String CHANNEL_ID = "lyrics";
     private static final int NOTIF_ID = 42;
 
@@ -87,9 +105,12 @@ public class MediaListener extends NotificationListenerService
                 // Если плеер не найден - периодически перепривязываемся. Без этого
                 // после холодного старта приложение оставалось «мёртвым» до
                 // очистки данных.
-                if (controller == null) {
+                boolean blank = controller == null
+                        || controller.getMetadata() == null
+                        || controller.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) == null;
+                if (blank) {
                     idleTicks++;
-                    if (idleTicks % 15 == 0) {
+                    if (idleTicks % 5 == 0) {
                         bindSessions();
                     }
                 } else {
@@ -108,6 +129,18 @@ public class MediaListener extends NotificationListenerService
         super.onCreate();
         Log.i(TAG, "service onCreate, pkg=" + getPackageName());
         connected = true;
+        instance = this;
+        try {
+            if (ShizukuHelper.available() && ShizukuHelper.hasPermission()) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        ShizukuHelper.bindSelf(MediaListener.this);
+                    }
+                }, "shizuku-bind").start();
+            }
+        } catch (Throwable ignored) {
+        }
         createChannel();
         bindSessions();
         handler.postDelayed(ticker, 300);
@@ -155,8 +188,12 @@ public class MediaListener extends NotificationListenerService
         MediaController picked = null;
         if (controllers != null) {
             String self = getPackageName();
+            MediaController playing = null;
+            MediaController last = null;
+            MediaController withMeta = null;
+            MediaController active = null;
             for (MediaController c : controllers) {
-                if (c == null || c.getMetadata() == null) {
+                if (c == null) {
                     continue;
                 }
                 // Нельзя читать собственную прокси-сессию: получится замыкание,
@@ -164,9 +201,29 @@ public class MediaListener extends NotificationListenerService
                 if (self.equals(c.getPackageName())) {
                     continue;
                 }
-                picked = c;
-                break;
+                if (Store.excluded(MediaListener.this).contains(c.getPackageName())) {
+                    continue;
+                }
+                android.media.session.PlaybackState ps = c.getPlaybackState();
+                int st = ps == null ? android.media.session.PlaybackState.STATE_NONE : ps.getState();
+                // Предпочитаем реально играющую сессию: иначе при открытом
+                // YouTube приложение держало его вместо музыки.
+                if (st == android.media.session.PlaybackState.STATE_PLAYING) {
+                    playing = c;
+                }
+                if (st != android.media.session.PlaybackState.STATE_STOPPED
+                        && st != android.media.session.PlaybackState.STATE_ERROR
+                        && st != android.media.session.PlaybackState.STATE_NONE) {
+                    active = c;
+                }
+                if (c.getMetadata() != null
+                        && c.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) != null) {
+                    withMeta = c;
+                }
+                last = c;
             }
+            picked = playing != null ? playing
+                    : (active != null ? active : (withMeta != null ? withMeta : last));
         }
         if (picked == controller) {
             return;
@@ -178,6 +235,10 @@ public class MediaListener extends NotificationListenerService
             }
         }
         controller = picked;
+        snapPackage = picked == null ? "" : picked.getPackageName();
+        if (picked != null) {
+            Store.markRecent(this, snapPackage);
+        }
         if (controller != null) {
             controller.registerCallback(callback, handler);
             onTrack(controller.getMetadata());
@@ -260,33 +321,33 @@ public class MediaListener extends NotificationListenerService
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
         String fromPlayer = sessionLyrics(md);
-        if (fromPlayer != null) {
-            List<Lrc.Line> pl = Lrc.parse(fromPlayer);
-            if (!pl.isEmpty()) {
-                lines = pl;
-                lrcRaw = fromPlayer;
-                status = "";
-                forcePush = true;
-                writeCache(a, t, durLocal > 0 ? durLocal / 1000L : 0L, fromPlayer);
-                return;
-            }
-        }
-        status = "Ищу текст: " + (t.isEmpty() ? "?" : t);
-
-        fetchLyrics(a, t, durMs > 0 ? durMs / 1000L : 0L);
+        lastSessionLrc = fromPlayer;
+        snapArtist = a;
+        snapTitle = t;
+        snapDurSec = durLocal > 0 ? durLocal / 1000L : 0L;
+        status = "\u0418\u0449\u0443 \u0442\u0435\u043a\u0441\u0442: " + (t.isEmpty() ? "?" : t);
+        fetchLyrics(a, t, snapDurSec, fromPlayer);
     }
 
     private int fetchGen;
 
     /** Загружает текст трека: кэш -> сеть -> публикация. */
-    private void fetchLyrics(final String fa, final String ft, final long fsec) {
+    private void fetchLyrics(final String fa, final String ft, final long fsec, final String session) {
         final int myGen = ++fetchGen;
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String raw = readCache(fa, ft, fsec);
+                // 1) закреплённый пользователем текст, 2) текст из плеера,
+                // 3) кэш, 4) провайдеры по порядку.
+                String raw = Store.assigned(MediaListener.this, fa, ft);
+                if (raw == null && session != null && !session.trim().isEmpty()) {
+                    raw = session;
+                }
                 if (raw == null) {
-                    raw = LyricsApi.fetch(fa, ft, fsec);
+                    raw = readCache(fa, ft, fsec);
+                }
+                if (raw == null) {
+                    raw = Providers.resolve(MediaListener.this, fa, ft, fsec, null);
                     if (raw != null) {
                         writeCache(fa, ft, fsec, raw);
                     }
@@ -322,7 +383,7 @@ public class MediaListener extends NotificationListenerService
             jumpGen++;
             forcePush = true;
         }
-        fetchLyrics(artist, title, durMs > 0 ? durMs / 1000L : 0L);
+        fetchLyrics(artist, title, durMs > 0 ? durMs / 1000L : 0L, lastSessionLrc);
     }
 
     /** Диагностика: печатает все ключи метаданных в logcat - так видно протокол плеера. */
@@ -391,6 +452,12 @@ public class MediaListener extends NotificationListenerService
             }
         }
 
+        // Позиция для интерфейса обновляется каждый тик, чтобы UI рисовал
+        // плавный прогресс, а не прыжок раз в секунду.
+        snapPosMs = posMs;
+        snapWallMs = SystemClock.elapsedRealtime();
+        snapPlaying = st != null && st.getState() == PlaybackState.STATE_PLAYING;
+
         // Скачок позиции при неизменном треке: кнопка предыдущий начинает
         // песню заново, а также внешняя перемотка. Без этого текст и прогресс
         // оставались на старом месте.
@@ -427,11 +494,85 @@ public class MediaListener extends NotificationListenerService
     }
 
     /** Создаёт медиасессию-двойник и пробрасывает управление реальному плееру. */
+
+    
+    // ---- управление из интерфейса приложения ----
+
+    public static boolean isPlaying() {
+        MediaListener l = instance;
+        if (l == null || l.controller == null) {
+            return false;
+        }
+        try {
+            android.media.session.PlaybackState ps = l.controller.getPlaybackState();
+            return ps != null && ps.getState() == android.media.session.PlaybackState.STATE_PLAYING;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    public static void togglePlay() {
+        MediaListener l = instance;
+        if (l == null || l.controller == null) {
+            return;
+        }
+        try {
+            android.media.session.MediaController.TransportControls tc =
+                    l.controller.getTransportControls();
+            if (isPlaying()) {
+                tc.pause();
+            } else {
+                tc.play();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void nextTrack() {
+        MediaListener l = instance;
+        if (l != null && l.controller != null) {
+            try {
+                l.controller.getTransportControls().skipToNext();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void prevTrack() {
+        MediaListener l = instance;
+        if (l != null && l.controller != null) {
+            try {
+                l.controller.getTransportControls().skipToPrevious();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** Открывает приложение плеера, который играет сейчас. */
+    public static boolean openPlayer(android.content.Context c) {
+        try {
+            String pkg = snapPackage;
+            if (pkg == null || pkg.isEmpty()) {
+                return false;
+            }
+            Intent i = c.getPackageManager().getLaunchIntentForPackage(pkg);
+            if (i == null) {
+                return false;
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            c.startActivity(i);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private void ensureProxy() {
         if (proxy != null) {
             return;
         }
         proxy = new MediaSession(this, "LyricBridgeProxy");
+        // Активность сессии задаём до активации: после setActive система её меняет.
         proxy.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                 | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
         proxy.setCallback(new MediaSession.Callback() {
@@ -517,6 +658,12 @@ public class MediaListener extends NotificationListenerService
      * оболочка ColorOS для экрана блокировки и AOD.
      */
     private void publishProxy(String line, long posMs) {
+        // Снимок для интерфейса: UI читает его в любой момент.
+        snapArtist = artist;
+        snapTitle = title;
+        snapDurSec = durMs > 0 ? durMs / 1000L : 0L;
+        snapPosMs = posMs;
+        snapArt = artBitmap;
         String raw = lrcRaw;
         boolean hasLyrics = raw != null && !raw.trim().isEmpty();
         if (!hasLyrics) {
@@ -821,10 +968,13 @@ public class MediaListener extends NotificationListenerService
         String head = line != null && !line.isEmpty() ? line : (status.isEmpty() ? "…" : status);
         String sub = title.isEmpty() ? "Нет активного трека" : (artist.isEmpty() ? title : artist + " — " + title);
 
-        Intent open = new Intent(this, MainActivity.class);
+        // Тап по карточке и по уведомлению открывает прозрачный переходник,
+        // который сразу запускает настоящее приложение плеера.
+        Intent open = new Intent(this, OpenPlayerActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         PendingIntent pi = PendingIntent.getActivity(
-                this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+                this, 78, open,
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_CANCEL_CURRENT);
 
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_media_play)

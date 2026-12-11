@@ -24,12 +24,14 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "== 3. javac =="
 $srcs = Get-ChildItem -Recurse -Filter *.java "$ROOT\src","$Work\gen" | ForEach-Object { $_.FullName }
-& "$JDK\bin\javac.exe" -encoding UTF-8 -source 11 -target 11 -nowarn -classpath $PLAT -d "$Work\classes" $srcs
+$jars = Get-ChildItem "$ROOT\libs\*.jar" | ForEach-Object { $_.FullName }
+$libCp = ($jars -join ';')
+& "$JDK\bin\javac.exe" -encoding UTF-8 -source 11 -target 11 -nowarn -classpath "$PLAT;$libCp" -d "$Work\classes" $srcs
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "== 4. d8 =="
 $classes = Get-ChildItem -Recurse -Filter *.class "$Work\classes" | ForEach-Object { $_.FullName }
-& "$BT\d8.bat" --release --lib $PLAT --min-api 26 --output "$Work\dex" $classes
+& "$BT\d8.bat" --release --lib $PLAT --min-api 26 --output "$Work\dex" $classes $jars
 if ($LASTEXITCODE -ne 0) { throw "d8 failed" }
 
 Write-Host "== 5. pack classes.dex into APK =="
