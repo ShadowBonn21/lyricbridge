@@ -75,6 +75,8 @@ public class MediaListener extends NotificationListenerService
     private int jumpGen;
     private int idleTicks;
     private int tickCounter;
+    /** Текст трека ещё грузится: не публикуем «нет текста» раньше времени. */
+    private volatile boolean lyricsPending;
     /** Счётчик смены обложки: без него sig не менялся при новой картинке того же трека. */
     private int artSeq;
     /** Удерживаем позицию после seek, пока плеер не догонит. */
@@ -307,7 +309,7 @@ public class MediaListener extends NotificationListenerService
         }
         long durLocal = md.getLong(MediaMetadata.METADATA_KEY_DURATION);
 
-        String key = a + "\u0000" + t + "\u0000" + durLocal;
+        String key = a + "\u0000" + t;
         boolean newTrack = !key.equals(trackKey);
 
         // Obложку обновляем на КАЖДОМ апдейте метаданных: Tidal присылает
@@ -349,6 +351,22 @@ public class MediaListener extends NotificationListenerService
         lines = null;
         lrcRaw = null;
         lastIndex = Integer.MIN_VALUE;
+        lyricsPending = true;
+        // Сразу публикуем заглушку с названием: панель появляется с нуля
+        // секунды, а не с началом вокала. Настоящий текст заменит её,
+        // как только загрузится.
+        if (!t.isEmpty()) {
+            String stub = "[00:00.00]" + t;
+            List<Lrc.Line> stubLines = Lrc.parse(stub);
+            if (!stubLines.isEmpty()) {
+                lines = stubLines;
+                lrcRaw = stub;
+            }
+        }
+        // Смена трека: метаданные уходят с новым поколением и невидимым
+        // маркером, чтобы SystemUI пересоздал слой текста и на вступлении
+        // показал первую строку-заглушку, а не пустую панель.
+        jumpGen++;
 
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
@@ -396,6 +414,14 @@ public class MediaListener extends NotificationListenerService
                     lines = parsed.isEmpty() ? null : parsed;
                     lrcRaw = parsed.isEmpty() ? null : raw;
                     status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
+                    // Текст готов: снимаем «ожидание» и публикуем один раз,
+                    // чтобы SystemUI получил панель единым обновлением.
+                    lyricsPending = false;
+                    forcePush = true;
+                    lastMetaSig = "";
+                    // Новое поколение: SystemUI пересоздаёт слой текста и
+                    // показывает первую строку сразу, а не с началом вокала.
+                    jumpGen++;
                 }
             }
         }, "lyrics-fetch").start();
