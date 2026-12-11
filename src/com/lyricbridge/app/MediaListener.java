@@ -211,42 +211,19 @@ public class MediaListener extends NotificationListenerService
         MediaController picked = null;
         if (controllers != null) {
             String self = getPackageName();
-            MediaController playing = null;
-            MediaController last = null;
-            MediaController withMeta = null;
-            MediaController active = null;
             for (MediaController c : controllers) {
-                if (c == null) {
+                if (c == null || c.getMetadata() == null) {
                     continue;
                 }
-                // Нельзя читать собственную прокси-сессию: получится замыкание,
-                // где мы берём текст у себя же и больше никогда его не обновляем.
                 if (self.equals(c.getPackageName())) {
                     continue;
                 }
                 if (Store.excluded(MediaListener.this).contains(c.getPackageName())) {
                     continue;
                 }
-                android.media.session.PlaybackState ps = c.getPlaybackState();
-                int st = ps == null ? android.media.session.PlaybackState.STATE_NONE : ps.getState();
-                // Предпочитаем реально играющую сессию: иначе при открытом
-                // YouTube приложение держало его вместо музыки.
-                if (st == android.media.session.PlaybackState.STATE_PLAYING) {
-                    playing = c;
-                }
-                if (st != android.media.session.PlaybackState.STATE_STOPPED
-                        && st != android.media.session.PlaybackState.STATE_ERROR
-                        && st != android.media.session.PlaybackState.STATE_NONE) {
-                    active = c;
-                }
-                if (c.getMetadata() != null
-                        && c.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) != null) {
-                    withMeta = c;
-                }
-                last = c;
+                picked = c;
+                break;
             }
-            picked = playing != null ? playing
-                    : (active != null ? active : (withMeta != null ? withMeta : last));
         }
         if (picked == controller) {
             return;
@@ -411,9 +388,19 @@ public class MediaListener extends NotificationListenerService
                     if (myGen != fetchGen) {
                         return;
                     }
-                    lines = parsed.isEmpty() ? null : parsed;
-                    lrcRaw = parsed.isEmpty() ? null : raw;
-                    status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
+                    if (parsed.isEmpty() && !ft.isEmpty()) {
+                        // Текст не нашёлся: оставляем заглушку с названием,
+                        // иначе панель на локскрине остаётся пустой.
+                        String stub = "[00:00.00]" + ft;
+                        List<Lrc.Line> stubParsed = Lrc.parse(stub);
+                        lines = stubParsed.isEmpty() ? null : stubParsed;
+                        lrcRaw = stubParsed.isEmpty() ? null : stub;
+                        status = "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d";
+                    } else {
+                        lines = parsed.isEmpty() ? null : parsed;
+                        lrcRaw = parsed.isEmpty() ? null : raw;
+                        status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
+                    }
                     // Текст готов: снимаем «ожидание» и публикуем один раз,
                     // чтобы SystemUI получил панель единым обновлением.
                     lyricsPending = false;
@@ -722,6 +709,17 @@ public class MediaListener extends NotificationListenerService
         snapDurSec = durMs > 0 ? durMs / 1000L : 0L;
         snapPosMs = posMs;
         snapArt = artBitmap;
+
+        // Если плеер уже отдаёт новый трек, а мы его ещё не обработали —
+        // не публикуем старое состояние, иначе панель гаснет на смене трека.
+        if (controller != null) {
+            MediaMetadata cur = controller.getMetadata();
+            String curTitle = cur == null ? null : str(cur, MediaMetadata.METADATA_KEY_TITLE);
+            if (curTitle != null && !curTitle.equals(title)) {
+                return;
+            }
+        }
+
         String raw = lrcRaw;
         boolean hasLyrics = raw != null && !raw.trim().isEmpty();
         if (!hasLyrics) {
