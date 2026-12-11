@@ -80,6 +80,7 @@ public class MainActivity extends Activity {
         root.addView(bar);
 
         setContentView(root);
+        ShizukuHelper.init(this);
         showTab(0);
         askNotifications();
     }
@@ -146,6 +147,7 @@ public class MainActivity extends Activity {
     private Widgets.ControlIcon playIcon;
     private Object lastArt;
     private String lastIconPkg = "";
+    private boolean shizukuPollArmed;
     private LinearLayout warnBlock;
 
     private void refreshPlayerUi() {
@@ -651,6 +653,20 @@ public class MainActivity extends Activity {
     }
 
     private void buildSettingsTab() {
+        // Если процесс запустился раньше Shizuku, binder приходит только по
+        // запросу — дёргаем его и перерисовываем вкладку, когда он появится.
+        if (!ShizukuHelper.available()) {
+            ShizukuHelper.requestBinder(this);
+            if (!shizukuPollArmed) {
+                shizukuPollArmed = true;
+                ui.postDelayed(() -> {
+                    shizukuPollArmed = false;
+                    if (tab == 1) {
+                        showTab(1);
+                    }
+                }, 1500);
+            }
+        }
         content.addView(Ui.section(this, t("РАЗРЕШЕНИЯ", "PERMISSIONS")));
         LinearLayout perm = Ui.card(this);
         perm.addView(Ui.body(this, t("Без доступа к уведомлениям приложение не видит плеер.",
@@ -735,7 +751,10 @@ public class MainActivity extends Activity {
         Button sh = Ui.tonal(this, t("Подключить Shizuku", "Connect Shizuku"));
         sh.setOnClickListener(v -> {
             if (!ShizukuHelper.available()) {
-                toast(t("Shizuku не запущен", "Shizuku is not running"));
+                ShizukuHelper.requestBinder(this);
+                toast(t("Запрашиваю Shizuku — повторите через секунду",
+                        "Requesting Shizuku — try again in a second"));
+                ui.postDelayed(() -> showTab(1), 1200);
                 return;
             }
             if (ShizukuHelper.hasPermission()) {

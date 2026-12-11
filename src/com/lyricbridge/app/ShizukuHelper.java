@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 
 import rikka.shizuku.Shizuku;
+import rikka.shizuku.ShizukuProvider;
 
 /**
  * Работа с Shizuku: даёт ADB-права, чтобы приложение само привязывало свой
@@ -12,8 +13,33 @@ import rikka.shizuku.Shizuku;
 public final class ShizukuHelper {
 
     public static final int REQUEST_CODE = 4213;
+    private static long lastRequestAt;
 
     private ShizukuHelper() {
+    }
+
+    /**
+     * Инициализация: если процесс запустился раньше Shizuku, binder не приходит
+     * сам — его нужно запросить у провайдера вручную.
+     */
+    public static void init(Context c) {
+        try {
+            ShizukuProvider.enableMultiProcessSupport(false);
+        } catch (Throwable ignored) {
+        }
+        requestBinder(c);
+    }
+
+    public static void requestBinder(Context c) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastRequestAt < 1500) {
+            return;
+        }
+        lastRequestAt = now;
+        try {
+            ShizukuProvider.requestBinderForNonProviderProcess(c);
+        } catch (Throwable ignored) {
+        }
     }
 
     public static boolean available() {
