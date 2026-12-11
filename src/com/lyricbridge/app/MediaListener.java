@@ -323,6 +323,37 @@ public class MediaListener extends NotificationListenerService
         snapDurSec = durLocal > 0 ? durLocal / 1000L : 0L;
         status = "\u0418\u0449\u0443 \u0442\u0435\u043a\u0441\u0442: " + (t.isEmpty() ? "?" : t);
         fetchLyrics(a, t, snapDurSec, fromPlayer);
+        scheduleTitleLine(key, t);
+    }
+
+    /**
+     * Через 500 мс после старта трека публикуем строку с названием как
+     * текущую строку текста. ColorOS рисует панель по факту смены строки —
+     * без этого она появляется только на первом куплете.
+     */
+    private void scheduleTitleLine(final String key, final String ttl) {
+        handler.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (!key.equals(trackKey)) {
+                    return;
+                }
+                if (lines != null && lines.size() > 1) {
+                    return; // настоящий текст уже загрузился
+                }
+                String stub = "[00:00.50]" + ttl;
+                List<Lrc.Line> parsed = Lrc.parse(stub);
+                if (parsed.isEmpty()) {
+                    return;
+                }
+                lines = parsed;
+                lrcRaw = stub;
+                lastIndex = Integer.MIN_VALUE;
+                lastMetaSig = "";
+                forcePush = true;
+                Log.i(TAG, "title line published");
+            }
+        }, 500);
     }
 
     private int fetchGen;
