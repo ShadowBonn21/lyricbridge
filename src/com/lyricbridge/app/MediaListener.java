@@ -1021,7 +1021,14 @@ public class MediaListener extends NotificationListenerService
                 .setCategory(Notification.CATEGORY_TRANSPORT);
 
         try {
-            nm.notify(NOTIF_ID, b.build());
+            Notification n = b.build();
+            nm.notify(NOTIF_ID, n);
+            // Держим процесс в foreground: иначе ColorOS выгружает приложение,
+            // служба отваливается и текст на локскрине пропадает.
+            try {
+                startForeground(NOTIF_ID, n);
+            } catch (Throwable ignored) {
+            }
             posted = true;
         } catch (Throwable t) {
             Log.w(TAG, "notify", t);
