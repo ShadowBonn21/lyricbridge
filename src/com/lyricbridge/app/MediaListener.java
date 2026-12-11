@@ -291,9 +291,6 @@ public class MediaListener extends NotificationListenerService
         trackKey = key;
         title = t;
         artist = a;
-        // Новый трек — чистое название без накопленных маркеров: SystemUI
-        // сопоставляет lyricInfo.songName с названием в метаданных.
-        jumpGen = 0;
         // Смена трека: заставляем заново опубликовать PlaybackState,
         // иначе прогресс и строка текста остаются от предыдущего трека.
         lastPushState = -1;
