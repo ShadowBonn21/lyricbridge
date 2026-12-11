@@ -74,6 +74,7 @@ public class MediaListener extends NotificationListenerService
     private long lastPushWallMs;
     private int jumpGen;
     private int idleTicks;
+    private boolean jumpPending;
     /** Счётчик смены обложки: без него sig не менялся при новой картинке того же трека. */
     private int artSeq;
     /** Удерживаем позицию после seek, пока плеер не догонит. */
@@ -302,6 +303,17 @@ public class MediaListener extends NotificationListenerService
         lines = null;
         lrcRaw = null;
         lastIndex = Integer.MIN_VALUE;
+        // Заглушка с названием: панель появляется сразу и не гаснет, пока
+        // грузится настоящий текст. Без неё на смене трека уходит
+        // «текста нет», и текст пропадает до конца загрузки.
+        if (!t.isEmpty()) {
+            String stub = "[00:00.00]" + t;
+            List<Lrc.Line> stubLines = Lrc.parse(stub);
+            if (!stubLines.isEmpty()) {
+                lines = stubLines;
+                lrcRaw = stub;
+            }
+        }
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
         String fromPlayer = sessionLyrics(md);
@@ -345,9 +357,19 @@ public class MediaListener extends NotificationListenerService
                     if (myGen != fetchGen) {
                         return;
                     }
-                    lines = parsed.isEmpty() ? null : parsed;
-                    lrcRaw = parsed.isEmpty() ? null : raw;
-                    status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
+                    if (parsed.isEmpty() && !ft.isEmpty()) {
+                        // Текст не нашёлся: оставляем строку с названием,
+                        // иначе панель гаснет и больше не появляется.
+                        String stub = "[00:00.00]" + ft;
+                        List<Lrc.Line> stubParsed = Lrc.parse(stub);
+                        lines = stubParsed.isEmpty() ? null : stubParsed;
+                        lrcRaw = stubParsed.isEmpty() ? null : stub;
+                        status = "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d";
+                    } else {
+                        lines = parsed.isEmpty() ? null : parsed;
+                        lrcRaw = parsed.isEmpty() ? null : raw;
+                        status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
+                    }
                 }
             }
         }, "lyrics-fetch").start();
@@ -454,11 +476,24 @@ public class MediaListener extends NotificationListenerService
         if (lastPushState == PlaybackState.STATE_PLAYING && lastPushWallMs > 0) {
             long elapsed = SystemClock.elapsedRealtime() - lastPushWallMs;
             long expected = lastPushPos + elapsed;
-            if (Math.abs(posMs - expected) > 3000) {
-                // Перезапуск трека кнопкой предыдущий: ключ трека тот же,
-                // поэтому SystemUI не пересоздаёт вьюху текста. Меняем MEDIA_ID
-                // и заставляем переопубликовать метаданные.
-                restartAsNewSong();
+            boolean sameTrack = true;
+            try {
+                MediaMetadata curMd = controller == null ? null : controller.getMetadata();
+                String curTitle = curMd == null
+                        ? title : str(curMd, MediaMetadata.METADATA_KEY_TITLE);
+                sameTrack = curTitle != null && curTitle.equals(title);
+            } catch (Throwable ignored) {
+            }
+            if (jumpPending) {
+                // Подтверждение через тик: если трек успел смениться, это
+                // смена трека, а не перезапуск — текст не трогаем.
+                jumpPending = false;
+                if (sameTrack) {
+                    restartAsNewSong();
+                }
+            } else if (sameTrack && Math.abs(posMs - expected) > 3000) {
+                jumpPending = true;
+                posMs = expected;
             }
         }
 
@@ -658,7 +693,14 @@ public class MediaListener extends NotificationListenerService
         String raw = lrcRaw;
         boolean hasLyrics = raw != null && !raw.trim().isEmpty();
         if (!hasLyrics) {
-            raw = "";
+            if (!title.isEmpty()) {
+                // Даже без загруженного текста отдаём строку с названием:
+                // публикация «текста нет» гасит панель на локскрине.
+                raw = "[00:00.00]" + title;
+                hasLyrics = true;
+            } else {
+                raw = "";
+            }
         }
         // После перезапуска трека метаданные переопубликуются с невидимым
         // маркером (см. dispTitle) - SystemUI видит "новую песню" и заново
