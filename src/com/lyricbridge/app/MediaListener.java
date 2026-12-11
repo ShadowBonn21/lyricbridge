@@ -401,8 +401,19 @@ public class MediaListener extends NotificationListenerService
                     }
                 }
                 List<Lrc.Line> parsed = Lrc.parse(raw);
+                // ColorOS при индексе 0 показывает название песни, а не строку
+                // текста (getCurrentLyric -> getSongInfo). Чтобы на вступлении
+                // на экране был текст, ставим на 0 название, на 0.5 с — первую
+                // строку, а её оригинал из списка убираем (без дубликата).
                 if (parsed.size() > 0 && parsed.get(0).timeMs > 0) {
-                    raw = "[00:00.00]" + ft + "\n" + raw;
+                    StringBuilder sb = new StringBuilder();
+                    sb.append("[00:00.00]").append(ft).append('\n');
+                    sb.append("[00:00.50]").append(parsed.get(0).text).append('\n');
+                    for (int i = 1; i < parsed.size(); i++) {
+                        Lrc.Line ln = parsed.get(i);
+                        sb.append(Lrc.timeTag(ln.timeMs)).append(ln.text).append('\n');
+                    }
+                    raw = sb.toString();
                     parsed = Lrc.parse(raw);
                 }
                 synchronized (MediaListener.this) {

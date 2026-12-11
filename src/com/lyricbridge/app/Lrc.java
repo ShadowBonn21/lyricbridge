@@ -68,6 +68,15 @@ public final class Lrc {
     }
 
     /** Индекс последней строки, начавшейся до posMs. -1 если ещё рано. */
+    /** Обратное форматирование: миллисекунды -> [mm:ss.xx]. */
+    public static String timeTag(long ms) {
+        long total = Math.max(0, ms);
+        long min = total / 60000;
+        long sec = (total / 1000) % 60;
+        long cs = (total % 1000) / 10;
+        return String.format(java.util.Locale.US, "[%02d:%02d.%02d]", min, sec, cs);
+    }
+
     public static int indexAt(List<Line> lines, long posMs) {
         if (lines == null || lines.isEmpty()) {
             return -1;
