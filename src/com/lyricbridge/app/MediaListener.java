@@ -317,6 +317,9 @@ public class MediaListener extends NotificationListenerService
         trackKey = key;
         title = t;
         artist = a;
+        // Новый трек — чистое название без накопленных маркеров: SystemUI
+        // сопоставляет lyricInfo.songName с названием в метаданных.
+        jumpGen = 0;
         // Смена трека: заставляем заново опубликовать PlaybackState,
         // иначе прогресс и строка текста остаются от предыдущего трека.
         lastPushState = -1;
@@ -377,7 +380,11 @@ public class MediaListener extends NotificationListenerService
                 }
                 List<Lrc.Line> parsed = Lrc.parse(raw);
                 if (parsed.size() > 0 && parsed.get(0).timeMs > 0) {
-                    raw = "[00:00.00]" + ft + "\n" + raw;
+                    // Первую настоящую строку дублируем на нуле: ColorOS
+                    // рисует панель по реальным строкам, поэтому на
+                    // вступлении виден текст песни, а не пустота.
+                    String firstLine = parsed.get(0).text;
+                    raw = "[00:00.00]" + firstLine + "\n" + raw;
                     parsed = Lrc.parse(raw);
                 }
                 synchronized (MediaListener.this) {
