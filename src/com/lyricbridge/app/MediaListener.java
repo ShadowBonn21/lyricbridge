@@ -314,6 +314,26 @@ public class MediaListener extends NotificationListenerService
                 lrcRaw = stub;
             }
         }
+
+        // Синхронно пробуем кэш: если текст уже есть на диске, первая же
+        // публикация содержит полный текст с названием на нуле. Тогда панель
+        // на локскрине рисуется с начала песни, а не с первого куплета.
+        try {
+            String cached = readCache(a, t, durLocal > 0 ? durLocal / 1000L : 0L);
+            if (cached != null) {
+                List<Lrc.Line> parsedCache = Lrc.parse(cached);
+                if (!parsedCache.isEmpty()) {
+                    if (parsedCache.get(0).timeMs > 0) {
+                        cached = "[00:00.00]" + t + "\n" + cached;
+                        parsedCache = Lrc.parse(cached);
+                    }
+                    lines = parsedCache;
+                    lrcRaw = cached;
+                    forcePush = true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
         String fromPlayer = sessionLyrics(md);
