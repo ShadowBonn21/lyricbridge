@@ -89,6 +89,7 @@ public class MediaListener extends NotificationListenerService
     private volatile boolean posted = false;
 
     private int lastIndex = Integer.MIN_VALUE;
+    private int publishSeq;
 
     /** Принудительная переопубликация: заставляет SystemUI перечитать текст. */
     private final Runnable invalidate = new Runnable() {
@@ -778,7 +779,12 @@ public class MediaListener extends NotificationListenerService
             mb.putString(MediaMetadata.METADATA_KEY_MEDIA_ID,
                     Integer.toHexString(trackKey.hashCode() ^ (jumpGen * 7919)));
 
-            int songId = Math.abs((title + artist).hashCode());
+            // SystemUI (OplusMediaDataManagerExImpl.loadLyricInBg) парсит текст
+            // только если songId отличается от предыдущего. При неизменном
+            // songId он возвращает данные с пустым списком строк — панель
+            // гаснет. Поэтому делаем songId уникальным для каждой публикации.
+            publishSeq++;
+            int songId = Math.abs((title + artist).hashCode() * 31 + publishSeq);
             // Ветки «текста нет» больше нет: панель на локскрине гасится
             // именно публикацией noLyric=true, поэтому всегда отправляем
             // хотя бы строку с названием.
