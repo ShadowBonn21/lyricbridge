@@ -148,6 +148,7 @@ public class MainActivity extends Activity {
     private Object lastArt;
     private String lastIconPkg = "";
     private boolean shizukuPollArmed;
+    private boolean shizukuPermAsked;
     private LinearLayout warnBlock;
 
     private void refreshPlayerUi() {
@@ -657,6 +658,14 @@ public class MainActivity extends Activity {
         // запросу — дёргаем его и перерисовываем вкладку, когда он появится.
         if (!ShizukuHelper.available()) {
             ShizukuHelper.requestBinder(this);
+            if (!shizukuPermAsked) {
+                shizukuPermAsked = true;
+                try {
+                    requestPermissions(
+                            new String[]{"moe.shizuku.manager.permission.API_V23"}, 4242);
+                } catch (Throwable ignored) {
+                }
+            }
             if (!shizukuPollArmed) {
                 shizukuPollArmed = true;
                 ui.postDelayed(() -> {
