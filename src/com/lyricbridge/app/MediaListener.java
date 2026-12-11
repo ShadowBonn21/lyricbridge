@@ -74,9 +74,6 @@ public class MediaListener extends NotificationListenerService
     private long lastPushWallMs;
     private int jumpGen;
     private int idleTicks;
-    private int tickCounter;
-    /** Текст трека ещё грузится: не публикуем «нет текста» раньше времени. */
-    private volatile boolean lyricsPending;
     /** Счётчик смены обложки: без него sig не менялся при новой картинке того же трека. */
     private int artSeq;
     /** Удерживаем позицию после seek, пока плеер не догонит. */
@@ -101,41 +98,6 @@ public class MediaListener extends NotificationListenerService
         }
     };
 
-    /**
-     * Опрос текущего трека на каждом тике. Раньше мы полагались только на
-     * onMetadataChanged: если плеер создаёт новую сессию на каждый трек,
-     * колбэк приходит на мёртвый контроллер, и карточка застревает на
-     * предыдущей песне. Опрос это исключает.
-     */
-    private void checkTrackChanged() {
-        MediaController c = controller;
-        if (c == null) {
-            return;
-        }
-        MediaMetadata md;
-        try {
-            md = c.getMetadata();
-        } catch (Throwable t) {
-            return;
-        }
-        if (md == null) {
-            return;
-        }
-        String t = str(md, MediaMetadata.METADATA_KEY_TITLE);
-        if (t.isEmpty()) {
-            return;
-        }
-        String a = str(md, MediaMetadata.METADATA_KEY_ARTIST);
-        if (a.isEmpty()) {
-            a = str(md, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
-        }
-        String key = a + "\u0000" + t;
-        if (!key.equals(trackKey)) {
-            Log.i(TAG, "track change (poll) -> " + t);
-            onTrack(md);
-        }
-    }
-
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -143,17 +105,9 @@ public class MediaListener extends NotificationListenerService
                 // Если плеер не найден - периодически перепривязываемся. Без этого
                 // после холодного старта приложение оставалось «мёртвым» до
                 // очистки данных.
-                tickCounter++;
-                if (tickCounter % 3 == 0) {
-                    recheckSessions();
-                }
-                checkTrackChanged();
-                boolean blank = controller == null
-                        || controller.getMetadata() == null
-                        || controller.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) == null;
-                if (blank) {
+                if (controller == null) {
                     idleTicks++;
-                    if (idleTicks % 5 == 0) {
+                    if (idleTicks % 15 == 0) {
                         bindSessions();
                     }
                 } else {
@@ -194,27 +148,11 @@ public class MediaListener extends NotificationListenerService
             ComponentName cn = new ComponentName(this, MediaListener.class);
             sessionManager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
             sessionManager.addOnActiveSessionsChangedListener(this, cn);
-            recheckSessions();
+            List<MediaController> list = sessionManager.getActiveSessions(cn);
+            Log.i(TAG, "bindSessions ok, sessions=" + (list == null ? -1 : list.size()));
+            onActiveSessionsChanged(list);
         } catch (Throwable t) {
             Log.w(TAG, "bindSessions: нет доступа к уведомлениям?", t);
-        }
-    }
-
-    /**
-     * Перечитывает список активных сессий без повторной регистрации слушателя.
-     * Tidal и некоторые другие плееры создают новую сессию на каждый трек:
-     * старый контроллер умирает, и без этой проверки карточка застревает на
-     * предыдущей песне.
-     */
-    private void recheckSessions() {
-        try {
-            if (sessionManager == null) {
-                return;
-            }
-            List<MediaController> list =
-                    sessionManager.getActiveSessions(new ComponentName(this, MediaListener.class));
-            onActiveSessionsChanged(list);
-        } catch (Throwable ignored) {
         }
     }
 
@@ -367,19 +305,6 @@ public class MediaListener extends NotificationListenerService
         lines = null;
         lrcRaw = null;
         lastIndex = Integer.MIN_VALUE;
-        lyricsPending = true;
-        // Сразу публикуем заглушку с названием: панель появляется с нуля
-        // секунды, а не с началом вокала. Настоящий текст заменит её,
-        // как только загрузится.
-        if (!t.isEmpty()) {
-            String stub = "[00:00.00]" + t;
-            List<Lrc.Line> stubLines = Lrc.parse(stub);
-            if (!stubLines.isEmpty()) {
-                lines = stubLines;
-                lrcRaw = stub;
-            }
-        }
-
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
         String fromPlayer = sessionLyrics(md);
@@ -416,35 +341,16 @@ public class MediaListener extends NotificationListenerService
                 }
                 List<Lrc.Line> parsed = Lrc.parse(raw);
                 if (parsed.size() > 0 && parsed.get(0).timeMs > 0) {
-                    // Первую настоящую строку дублируем на нуле: ColorOS
-                    // рисует панель по реальным строкам, поэтому на
-                    // вступлении виден текст песни, а не пустота.
-                    String firstLine = parsed.get(0).text;
-                    raw = "[00:00.00]" + firstLine + "\n" + raw;
+                    raw = "[00:00.00]" + ft + "\n" + raw;
                     parsed = Lrc.parse(raw);
                 }
                 synchronized (MediaListener.this) {
                     if (myGen != fetchGen) {
                         return;
                     }
-                    if (parsed.isEmpty() && !ft.isEmpty()) {
-                        // Текст не нашёлся: оставляем заглушку с названием,
-                        // иначе панель на локскрине остаётся пустой.
-                        String stub = "[00:00.00]" + ft;
-                        List<Lrc.Line> stubParsed = Lrc.parse(stub);
-                        lines = stubParsed.isEmpty() ? null : stubParsed;
-                        lrcRaw = stubParsed.isEmpty() ? null : stub;
-                        status = "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d";
-                    } else {
-                        lines = parsed.isEmpty() ? null : parsed;
-                        lrcRaw = parsed.isEmpty() ? null : raw;
-                        status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
-                    }
-                    // Текст готов: снимаем «ожидание» и публикуем один раз,
-                    // чтобы SystemUI получил панель единым обновлением.
-                    lyricsPending = false;
-                    forcePush = true;
-                    lastMetaSig = "";
+                    lines = parsed.isEmpty() ? null : parsed;
+                    lrcRaw = parsed.isEmpty() ? null : raw;
+                    status = parsed.isEmpty() ? "\u0422\u0435\u043a\u0441\u0442 \u043d\u0435 \u043d\u0430\u0439\u0434\u0435\u043d" : "";
                 }
             }
         }, "lyrics-fetch").start();
@@ -751,16 +657,6 @@ public class MediaListener extends NotificationListenerService
         snapDurSec = durMs > 0 ? durMs / 1000L : 0L;
         snapPosMs = posMs;
         snapArt = artBitmap;
-
-        // Если плеер уже отдаёт новый трек, а мы его ещё не обработали —
-        // не публикуем старое состояние, иначе панель гаснет на смене трека.
-        if (controller != null) {
-            MediaMetadata cur = controller.getMetadata();
-            String curTitle = cur == null ? null : str(cur, MediaMetadata.METADATA_KEY_TITLE);
-            if (curTitle != null && !curTitle.equals(title)) {
-                return;
-            }
-        }
 
         String raw = lrcRaw;
         boolean hasLyrics = raw != null && !raw.trim().isEmpty();
