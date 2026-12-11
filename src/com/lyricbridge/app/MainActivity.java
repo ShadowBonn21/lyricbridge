@@ -1023,7 +1023,7 @@ public class MainActivity extends Activity {
     private void buildAboutTab() {
         content.addView(Ui.section(this, t("О ПРОГРАММЕ", "ABOUT")));
         LinearLayout card = Ui.card(this);
-        TextView name = Ui.body(this, "LyricBridge v0.6 Beta");
+        TextView name = Ui.body(this, "LyricBridge v0.6.1 Beta");
         name.setTextColor(Ui.onSurface(this));
         name.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(name);

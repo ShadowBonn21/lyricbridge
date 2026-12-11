@@ -147,4 +147,4 @@ test/                   юнит-тест матчинга текстов
 
 ---
 
-Сделано **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v0.6 Beta
+Сделано **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v0.6.1 Beta

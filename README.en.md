@@ -147,4 +147,4 @@ The project does not modify players and does not bypass their protection: it rea
 
 ---
 
-Made by **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v0.6 Beta
+Made by **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v0.6.1 Beta
