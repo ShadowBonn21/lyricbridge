@@ -101,6 +101,41 @@ public class MediaListener extends NotificationListenerService
         }
     };
 
+    /**
+     * Опрос текущего трека на каждом тике. Раньше мы полагались только на
+     * onMetadataChanged: если плеер создаёт новую сессию на каждый трек,
+     * колбэк приходит на мёртвый контроллер, и карточка застревает на
+     * предыдущей песне. Опрос это исключает.
+     */
+    private void checkTrackChanged() {
+        MediaController c = controller;
+        if (c == null) {
+            return;
+        }
+        MediaMetadata md;
+        try {
+            md = c.getMetadata();
+        } catch (Throwable t) {
+            return;
+        }
+        if (md == null) {
+            return;
+        }
+        String t = str(md, MediaMetadata.METADATA_KEY_TITLE);
+        if (t.isEmpty()) {
+            return;
+        }
+        String a = str(md, MediaMetadata.METADATA_KEY_ARTIST);
+        if (a.isEmpty()) {
+            a = str(md, MediaMetadata.METADATA_KEY_ALBUM_ARTIST);
+        }
+        String key = a + "\u0000" + t;
+        if (!key.equals(trackKey)) {
+            Log.i(TAG, "track change (poll) -> " + t);
+            onTrack(md);
+        }
+    }
+
     private final Runnable ticker = new Runnable() {
         @Override
         public void run() {
@@ -109,9 +144,10 @@ public class MediaListener extends NotificationListenerService
                 // после холодного старта приложение оставалось «мёртвым» до
                 // очистки данных.
                 tickCounter++;
-                if (tickCounter % 5 == 0) {
+                if (tickCounter % 3 == 0) {
                     recheckSessions();
                 }
+                checkTrackChanged();
                 boolean blank = controller == null
                         || controller.getMetadata() == null
                         || controller.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) == null;
