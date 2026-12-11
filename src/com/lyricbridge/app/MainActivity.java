@@ -669,6 +669,16 @@ public class MainActivity extends Activity {
                 () -> openIntent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)));
         content.addView(perm);
 
+        LinearLayout lockTip = Ui.card(this);
+        lockTip.addView(Ui.body(this, t(
+                "На экране блокировки разверните в полный экран именно медиаплеер LyricBridge — "
+                        + "текст песни показывается только в нём. Если сейчас открыта карточка другого "
+                        + "плеера, переключитесь на нашу свайпом по карточке.",
+                "On the lockscreen expand the LyricBridge media player itself — "
+                        + "song lyrics are shown only there. If a different player's card is open, "
+                        + "swipe the card to switch to ours.")));
+        content.addView(lockTip);
+
         content.addView(Ui.section(this, t("СЛУЖБА", "SERVICE")));
         LinearLayout card = Ui.card(this);
         TextView svc = new TextView(this);
