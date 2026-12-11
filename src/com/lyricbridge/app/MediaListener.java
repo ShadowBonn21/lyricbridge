@@ -340,10 +340,6 @@ public class MediaListener extends NotificationListenerService
                 lrcRaw = stub;
             }
         }
-        // Смена трека: метаданные уходят с новым поколением и невидимым
-        // маркером, чтобы SystemUI пересоздал слой текста и на вступлении
-        // показал первую строку-заглушку, а не пустую панель.
-        jumpGen++;
 
         // Если плеер сам отдаёт текст в метаданных (QQ Music, Kugou, NetEase и
         // другие через ucar.* / lyricInfo) - берём его сразу, без сети.
@@ -406,9 +402,6 @@ public class MediaListener extends NotificationListenerService
                     lyricsPending = false;
                     forcePush = true;
                     lastMetaSig = "";
-                    // Новое поколение: SystemUI пересоздаёт слой текста и
-                    // показывает первую строку сразу, а не с началом вокала.
-                    jumpGen++;
                 }
             }
         }, "lyrics-fetch").start();
@@ -484,6 +477,12 @@ public class MediaListener extends NotificationListenerService
                 }
                 posMs += (long) (drift * st.getPlaybackSpeed());
             }
+        }
+
+        // Плеер на старте трека может отдать -1: панель текста в этом случае
+        // не знает, где рисоваться, и не показывается до первой строки.
+        if (posMs < 0) {
+            posMs = 0;
         }
 
         // Пока плеер не догнал seek, показываем позицию, куда перемотали.
