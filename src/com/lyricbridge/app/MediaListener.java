@@ -74,6 +74,7 @@ public class MediaListener extends NotificationListenerService
     private long lastPushWallMs;
     private int jumpGen;
     private int idleTicks;
+    private int tickCounter;
     /** Счётчик смены обложки: без него sig не менялся при новой картинке того же трека. */
     private int artSeq;
     /** Удерживаем позицию после seek, пока плеер не догонит. */
@@ -105,6 +106,10 @@ public class MediaListener extends NotificationListenerService
                 // Если плеер не найден - периодически перепривязываемся. Без этого
                 // после холодного старта приложение оставалось «мёртвым» до
                 // очистки данных.
+                tickCounter++;
+                if (tickCounter % 5 == 0) {
+                    recheckSessions();
+                }
                 boolean blank = controller == null
                         || controller.getMetadata() == null
                         || controller.getMetadata().getString(MediaMetadata.METADATA_KEY_TITLE) == null;
@@ -151,11 +156,27 @@ public class MediaListener extends NotificationListenerService
             ComponentName cn = new ComponentName(this, MediaListener.class);
             sessionManager = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
             sessionManager.addOnActiveSessionsChangedListener(this, cn);
-            List<MediaController> list = sessionManager.getActiveSessions(cn);
-            Log.i(TAG, "bindSessions ok, sessions=" + (list == null ? -1 : list.size()));
-            onActiveSessionsChanged(list);
+            recheckSessions();
         } catch (Throwable t) {
             Log.w(TAG, "bindSessions: нет доступа к уведомлениям?", t);
+        }
+    }
+
+    /**
+     * Перечитывает список активных сессий без повторной регистрации слушателя.
+     * Tidal и некоторые другие плееры создают новую сессию на каждый трек:
+     * старый контроллер умирает, и без этой проверки карточка застревает на
+     * предыдущей песне.
+     */
+    private void recheckSessions() {
+        try {
+            if (sessionManager == null) {
+                return;
+            }
+            List<MediaController> list =
+                    sessionManager.getActiveSessions(new ComponentName(this, MediaListener.class));
+            onActiveSessionsChanged(list);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -227,6 +248,17 @@ public class MediaListener extends NotificationListenerService
         }
         if (picked == controller) {
             return;
+        }
+        // Та же сессия, но новый объект контроллера — оставляем прежний,
+        // чтобы не перерегистрировать колбэки на каждом опросе.
+        if (picked != null && controller != null) {
+            try {
+                if (picked.getSessionToken().equals(controller.getSessionToken())
+                        && picked.getPackageName().equals(controller.getPackageName())) {
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
         }
         if (controller != null) {
             try {
