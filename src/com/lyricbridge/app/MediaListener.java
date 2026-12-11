@@ -728,15 +728,11 @@ public class MediaListener extends NotificationListenerService
                     Integer.toHexString(trackKey.hashCode() ^ (jumpGen * 7919)));
 
             int songId = Math.abs((title + artist).hashCode());
-            if (hasLyrics) {
-                mb.putText("ucar.media.metadata.LYRICS_WHOLE", raw);
-                mb.putString("lyricInfo", infoJson(title, artist, raw, false, songId));
-            } else {
-                // Текста нет: явно сообщаем об этом. Раньше мы вообще не
-                // публиковали метаданные, и система продолжала показывать
-                // строки предыдущего трека, а состояние "залипало".
-                mb.putString("lyricInfo", infoJson(dispTitle, artist, "", true, songId));
-            }
+            // Ветки «текста нет» больше нет: панель на локскрине гасится
+            // именно публикацией noLyric=true, поэтому всегда отправляем
+            // хотя бы строку с названием.
+            mb.putText("ucar.media.metadata.LYRICS_WHOLE", raw);
+            mb.putString("lyricInfo", infoJson(title, artist, raw, false, songId));
 
             android.graphics.Bitmap artBmp = artBitmap;
             if (artBmp != null) {
