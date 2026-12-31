@@ -8,6 +8,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -33,6 +34,19 @@ public final class Store {
             this.enabled = enabled;
         }
     }
+
+    /** Закреплённый пользователем текст и источник, из которого он выбран. */
+    public static final class Pin {
+        public String key;
+        public String artist;
+        public String title;
+        public String source;   // "lrclib" | "local" | "" для старых записей
+        public String lyric;
+        public long savedAt;
+    }
+
+    public static final String SOURCE_LRCLIB = "lrclib";
+    public static final String SOURCE_LOCAL = "local";
 
     private Store() {
     }
@@ -212,17 +226,34 @@ public final class Store {
     public static String assigned(Context c, String artist, String title) {
         try {
             JSONObject all = assignAll(c);
-            String v = all.optString(trackKey(artist, title), "");
-            return v.isEmpty() ? null : v;
+            Object v = all.opt(trackKey(artist, title));
+            String lyric = null;
+            if (v instanceof String) {
+                lyric = (String) v;
+            } else if (v instanceof JSONObject) {
+                lyric = ((JSONObject) v).optString("lyric", "");
+            }
+            return lyric == null || lyric.isEmpty() ? null : lyric;
         } catch (Throwable t) {
             return null;
         }
     }
 
     public static synchronized boolean assign(Context c, String artist, String title, String lrc) {
+        return assign(c, artist, title, lrc, "");
+    }
+
+    public static synchronized boolean assign(Context c, String artist, String title, String lrc,
+                                               String source) {
         JSONObject all = assignAll(c);
         try {
-            all.put(trackKey(artist, title), lrc);
+            JSONObject rec = new JSONObject();
+            rec.put("lyric", lrc);
+            rec.put("artist", artist == null ? "" : artist.trim());
+            rec.put("title", title == null ? "" : title.trim());
+            rec.put("source", source == null ? "" : source);
+            rec.put("savedAt", System.currentTimeMillis());
+            all.put(trackKey(artist, title), rec);
         } catch (Throwable t) {
             return false;
         }
@@ -230,8 +261,78 @@ public final class Store {
     }
 
     public static synchronized boolean unassign(Context c, String artist, String title) {
+        return unassignKey(c, trackKey(artist, title));
+    }
+
+    /** Удаляет закрепление по точному ключу из списка {@link #pins(Context)}. */
+    public static synchronized boolean unassignKey(Context c, String key) {
         JSONObject all = assignAll(c);
-        all.remove(trackKey(artist, title));
+        all.remove(key);
         return assignSave(c, all);
+    }
+
+    /** Все закрепления для списка в настройках; старый строковый формат тоже читается. */
+    public static synchronized List<Pin> pins(Context c) {
+        List<Pin> out = new ArrayList<>();
+        try {
+            JSONObject all = assignAll(c);
+            Iterator<String> it = all.keys();
+            while (it.hasNext()) {
+                String key = it.next();
+                Object raw = all.opt(key);
+                Pin p = new Pin();
+                p.key = key;
+                p.lyric = "";
+                p.artist = "";
+                p.title = "";
+                p.source = "";
+                if (raw instanceof JSONObject) {
+                    JSONObject o = (JSONObject) raw;
+                    p.lyric = optStr(o, "lyric");
+                    p.artist = optStr(o, "artist");
+                    p.title = optStr(o, "title");
+                    p.source = optStr(o, "source");
+                    p.savedAt = o.optLong("savedAt", 0L);
+                } else if (raw instanceof String) {
+                    p.lyric = (String) raw;
+                    p.source = "";
+                    p.savedAt = 0L;
+                } else {
+                    continue;
+                }
+                if (p.lyric == null || p.lyric.trim().isEmpty()) {
+                    continue;
+                }
+                if (p.artist.isEmpty() || p.title.isEmpty()) {
+                    int z = key.indexOf('\u0000');
+                    if (z >= 0) {
+                        if (p.artist.isEmpty()) {
+                            p.artist = key.substring(0, z);
+                        }
+                        if (p.title.isEmpty()) {
+                            p.title = key.substring(z + 1);
+                        }
+                    } else if (p.title.isEmpty()) {
+                        p.title = key;
+                    }
+                }
+                out.add(p);
+            }
+        } catch (Throwable ignored) {
+        }
+        out.sort((a, b) -> {
+            int byTime = Long.compare(b.savedAt, a.savedAt);
+            if (byTime != 0) {
+                return byTime;
+            }
+            int byTitle = a.title.compareToIgnoreCase(b.title);
+            return byTitle != 0 ? byTitle : a.artist.compareToIgnoreCase(b.artist);
+        });
+        return out;
+    }
+
+    private static String optStr(JSONObject o, String name) {
+        String v = o.optString(name, "");
+        return v == null ? "" : v;
     }
 }

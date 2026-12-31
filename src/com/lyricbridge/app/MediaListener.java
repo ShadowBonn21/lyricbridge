@@ -1045,6 +1045,12 @@ public class MediaListener extends NotificationListenerService
         }
     }
 
+    /** Строки в том же виде, в каком они уходят на экран блокировки. */
+    public static List<Lrc.Line> displayLines() {
+        MediaListener l = instance;
+        return l == null ? null : l.lines;
+    }
+
     public static void togglePlay() {
         MediaListener l = instance;
         if (l == null || l.controller == null) {

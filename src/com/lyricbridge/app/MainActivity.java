@@ -172,6 +172,10 @@ public class MainActivity extends Activity {
     private TextView timeLine;
     private TextView artistLine;
     private Widgets.ControlIcon playIcon;
+    private TextView[] liveSlots;
+    private List<Lrc.Line> liveLinesRef;
+    private int liveIndex = -1;
+    private String liveEmptyKey = "";
     private Object lastArt;
     private String lastIconPkg = "";
     private boolean updateChecked;
@@ -262,6 +266,54 @@ public class MainActivity extends Activity {
         if (playIcon != null) {
             playIcon.setShape(MediaListener.isPlaying()
                     ? Widgets.ControlIcon.PAUSE : Widgets.ControlIcon.PLAY);
+        }
+        updateLivePreview(pos);
+    }
+
+    /**
+     * Живое превью того же текста, что уходит на экран блокировки: крупная
+     * текущая строка и две соседние строки сверху и снизу. Позиция уже
+     * дорисована до текущего момента, поэтому строки меняются без задержки.
+     */
+    private void updateLivePreview(long pos) {
+        if (liveSlots == null || liveSlots.length < 5) {
+            return;
+        }
+        List<Lrc.Line> cur = MediaListener.displayLines();
+        int idx = cur == null ? -1 : Lrc.indexAt(cur, pos);
+        if (cur == null || cur.isEmpty() || idx < 0) {
+            if ("empty".equals(liveEmptyKey)) {
+                return;
+            }
+            liveEmptyKey = "empty";
+            liveLinesRef = null;
+            liveIndex = -1;
+            for (TextView slot : liveSlots) {
+                slot.setText("");
+                slot.setVisibility(View.INVISIBLE);
+            }
+            liveSlots[2].setVisibility(View.VISIBLE);
+            liveSlots[2].setText(MediaListener.snapTitle == null || MediaListener.snapTitle.isEmpty()
+                    ? t("Включите трек в плеере", "Play a track first")
+                    : t("Текст ещё не загружен", "Lyrics are not loaded yet"));
+            return;
+        }
+        if (liveLinesRef == cur && liveIndex == idx) {
+            return;
+        }
+        liveEmptyKey = "";
+        liveLinesRef = cur;
+        liveIndex = idx;
+        for (int k = 0; k < 5; k++) {
+            int li = idx + k - 2;
+            if (li < 0 || li >= cur.size()) {
+                liveSlots[k].setText("");
+                liveSlots[k].setVisibility(View.INVISIBLE);
+            } else {
+                String text = cur.get(li).text;
+                liveSlots[k].setText(text == null || text.isEmpty() ? "♪" : text);
+                liveSlots[k].setVisibility(View.VISIBLE);
+            }
         }
     }
 
@@ -357,6 +409,10 @@ public class MainActivity extends Activity {
         // Вкладка пересоздаётся заново: кеши обложки и иконки недействительны.
         lastArt = null;
         lastIconPkg = "";
+        liveSlots = null;
+        liveLinesRef = null;
+        liveIndex = -1;
+        liveEmptyKey = "";
         warnBlock = new LinearLayout(this);
         warnBlock.setOrientation(LinearLayout.VERTICAL);
         {
@@ -534,6 +590,41 @@ public class MainActivity extends Activity {
         content.addView(card);
         refreshPlayerUi();
 
+        content.addView(Ui.section(this, t("ТЕКСТ В РЕАЛЬНОМ ВРЕМЕНИ", "LIVE LYRICS")));
+        LinearLayout liveCard = Ui.card(this);
+        liveCard.setGravity(Gravity.CENTER);
+        liveCard.setMinimumHeight(Ui.dp(this, 224));
+        liveCard.setPadding(Ui.dp(this, 16), Ui.dp(this, 20),
+                Ui.dp(this, 16), Ui.dp(this, 20));
+        liveCard.setBackground(Ui.roundStroke(this, 0xFF0F1117, 26, 0x24FFFFFF));
+        liveSlots = new TextView[5];
+        liveLinesRef = null;
+        liveIndex = -1;
+        liveEmptyKey = "";
+        for (int k = 0; k < 5; k++) {
+            TextView tv = new TextView(this);
+            tv.setGravity(Gravity.CENTER);
+            tv.setMaxLines(2);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tv.setIncludeFontPadding(false);
+            if (k == 2) {
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+                tv.setTypeface(Typeface.DEFAULT_BOLD);
+                tv.setTextColor(0xFFFFFFFF);
+                tv.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7));
+            } else {
+                tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, k == 1 || k == 3 ? 14 : 12);
+                tv.setTextColor(k == 1 || k == 3 ? 0x99FFFFFF : 0x55FFFFFF);
+                tv.setPadding(0, Ui.dp(this, 3), 0, Ui.dp(this, 3));
+            }
+            tv.setText("");
+            liveCard.addView(tv, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            liveSlots[k] = tv;
+        }
+        content.addView(liveCard);
+        updateLivePreview(MediaListener.snapPosMs);
+
         Button file = Ui.filled(this, t("Загрузить .lrc файл", "Load .lrc file"));
         file.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -623,7 +714,8 @@ public class MainActivity extends Activity {
                     } catch (Throwable ignored) {
                     }
                     final boolean invalid = lrc == null || Lrc.parse(lrc).isEmpty();
-                    final boolean saved = !invalid && Store.assign(MainActivity.this, ownerArtist, ownerTitle, lrc);
+                    final boolean saved = !invalid && Store.assign(MainActivity.this, ownerArtist, ownerTitle,
+                            lrc, Store.SOURCE_LOCAL);
                     final boolean reloadNeeded = saved
                             && ownerArtist.equals(MediaListener.snapArtist == null ? "" : MediaListener.snapArtist)
                             && ownerTitle.equals(MediaListener.snapTitle == null ? "" : MediaListener.snapTitle);
@@ -715,7 +807,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (hits.isEmpty()) {
-            toast(t("Ничего не найдено", "Nothing found"));
+            showLyricsNotFound(artist, title, target);
             return;
         }
 
@@ -769,7 +861,8 @@ public class MainActivity extends Activity {
                 .create();
         d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Ui.accent(this)));
         lv.setOnItemClickListener((parent, view, position, id) -> {
-            boolean saved = Store.assign(MainActivity.this, artist, title, hits.get(position).lyric);
+            boolean saved = Store.assign(MainActivity.this, artist, title,
+                    hits.get(position).lyric, Store.SOURCE_LRCLIB);
             MediaListener.reload();
             toast(saved ? t("Текст закреплён", "Lyrics pinned")
                     : t("Не удалось сохранить текст", "Could not save lyrics"));
@@ -779,6 +872,76 @@ public class MainActivity extends Activity {
     }
 
     // ================= вкладка «Настройки» =================
+
+    /**
+     * Автопоиск ничего не дал: даём ввести название песни вручную
+     * (исполнитель — необязательное уточнение) и снова ищем в lrclib.
+     */
+    private void showLyricsNotFound(final String artist, final String title, final long targetDur) {
+        showManualTitleDialog(artist, title, targetDur, title, artist, false);
+    }
+
+    private void showManualTitleDialog(final String artist, final String title, final long targetDur,
+                                       String prefillTitle, String prefillArtist,
+                                       final boolean failedAgain) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 16);
+        box.setPadding(pad, Ui.dp(this, 4), pad, 0);
+
+        TextView hint = Ui.body(this, failedAgain
+                ? t("Ничего не найдено. Попробуйте другое название песни.",
+                        "Nothing found. Try another song title.")
+                : t("Текст не найден автоматически. Введите название песни — поищем в lrclib.",
+                        "Lyrics were not found automatically. Enter a song title to search lrclib."));
+        box.addView(hint);
+
+        EditText titleIn = new EditText(this);
+        titleIn.setHint(t("Название песни", "Song title"));
+        titleIn.setSingleLine(true);
+        titleIn.setText(prefillTitle == null ? "" : prefillTitle);
+        titleIn.setTextColor(Ui.onSurface(this));
+        titleIn.setHintTextColor(Ui.onSurfaceVariant(this));
+        box.addView(titleIn);
+
+        EditText artistIn = new EditText(this);
+        artistIn.setHint(t("Исполнитель (необязательно)", "Artist (optional)"));
+        artistIn.setSingleLine(true);
+        artistIn.setText(prefillArtist == null ? "" : prefillArtist);
+        artistIn.setTextColor(Ui.onSurface(this));
+        artistIn.setHintTextColor(Ui.onSurfaceVariant(this));
+        box.addView(artistIn);
+
+        new AlertDialog.Builder(this)
+                .setTitle(t("Текст не найден", "Lyrics not found"))
+                .setView(box)
+                .setPositiveButton(t("Найти", "Search"), (d, w) -> {
+                    final String qt = titleIn.getText().toString().trim();
+                    final String qa = artistIn.getText().toString().trim();
+                    if (qt.isEmpty()) {
+                        toast(t("Введите название песни", "Enter a song title"));
+                        return;
+                    }
+                    toast(t("Ищу…", "Searching…"));
+                    new Thread(() -> {
+                        final List<Providers.Hit> hits = Providers.search(qa, qt);
+                        runOnUiThread(() -> {
+                            if (!uiAlive()) {
+                                return;
+                            }
+                            if (hits.isEmpty()) {
+                                showManualTitleDialog(artist, title, targetDur, qt, qa, true);
+                            } else {
+                                // Закрепляем выбранный текст за исходным треком,
+                                // а поисковый запрос мог быть уточнён вручную.
+                                showHits(hits, artist, title, targetDur);
+                            }
+                        });
+                    }, "search-title").start();
+                })
+                .setNegativeButton(t("Отмена", "Cancel"), null)
+                .show();
+    }
 
     /** Ручной поиск: пользователь сам вводит запрос к базе. */
     private void promptSearch(final String artist, final String title, final long targetDur) {
@@ -996,6 +1159,147 @@ public class MainActivity extends Activity {
         Button prov = Ui.tonal(this, t("Настроить провайдеров", "Configure providers"));
         prov.setOnClickListener(v -> showProvidersDialog());
         content.addView(prov);
+
+        content.addView(Ui.section(this, t("ЗАКРЕПЛЁННЫЕ ТЕКСТЫ", "PINNED LYRICS")));
+        final List<Store.Pin> pins = Store.pins(this);
+        LinearLayout pinCard = Ui.card(this);
+        pinCard.addView(Ui.body(this, pins.isEmpty()
+                ? t("Пока нет песен с вручную закреплённым текстом. Его можно выбрать в lrclib "
+                                + "или загрузить локальный .lrc во вкладке «Текст».",
+                        "No songs have manually pinned lyrics yet. Pick alternate lyrics from lrclib "
+                                + "or load a local .lrc in the Lyrics tab.")
+                : t("Закреплено песен: " + pins.size()
+                                + ". Здесь хранятся выбранные вами варианты из lrclib и локальные .lrc. "
+                                + "Каждое закрепление можно удалить отдельно.",
+                        "Pinned songs: " + pins.size()
+                                + ". These are your chosen lrclib variants and local .lrc files. "
+                                + "Each pin can be removed separately.")));
+        content.addView(pinCard);
+
+        Button pinList = Ui.tonal(this, t("Закреплённые песни (" + pins.size() + ")",
+                "Pinned songs (" + pins.size() + ")"));
+        pinList.setOnClickListener(v -> showPinnedDialog());
+        content.addView(pinList);
+    }
+
+    private String pinSourceLabel(String source) {
+        if (Store.SOURCE_LOCAL.equals(source)) {
+            return t("Локальный .lrc", "Local .lrc");
+        }
+        if (Store.SOURCE_LRCLIB.equals(source)) {
+            return t("lrclib — другой текст", "lrclib — alternate lyrics");
+        }
+        return t("Закреплено ранее — источник не сохранён (lrclib или .lrc)",
+                "Pinned earlier — source not recorded (lrclib or .lrc)");
+    }
+
+    /** Список всех закреплённых песен с кнопкой удаления у каждой строки. */
+    private void showPinnedDialog() {
+        final List<Store.Pin> pins = Store.pins(this);
+        if (pins.isEmpty()) {
+            new AlertDialog.Builder(this)
+                    .setTitle(t("Закреплённые песни", "Pinned songs"))
+                    .setMessage(t("Закреплённых песен пока нет.",
+                            "There are no pinned songs yet."))
+                    .setPositiveButton(t("Закрыть", "Close"), null)
+                    .show();
+            return;
+        }
+        final AlertDialog[] opened = new AlertDialog[1];
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        int pad = Ui.dp(this, 16);
+        for (final Store.Pin pin : pins) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(pad, Ui.dp(this, 12), pad, Ui.dp(this, 12));
+
+            LinearLayout info = new LinearLayout(this);
+            info.setOrientation(LinearLayout.VERTICAL);
+            TextView tt = new TextView(this);
+            tt.setText(pin.title.isEmpty() ? t("Без названия", "Untitled") : pin.title);
+            tt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+            tt.setTypeface(Typeface.DEFAULT_BOLD);
+            tt.setTextColor(Ui.onSurface(this));
+            tt.setMaxLines(2);
+            tt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            info.addView(tt);
+            if (pin.artist != null && !pin.artist.isEmpty()) {
+                TextView ar = new TextView(this);
+                ar.setText(pin.artist);
+                ar.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                ar.setTextColor(Ui.onSurfaceVariant(this));
+                ar.setMaxLines(1);
+                ar.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                info.addView(ar);
+            }
+            TextView src = new TextView(this);
+            src.setText(pinSourceLabel(pin.source));
+            src.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            src.setTextColor(Ui.accent(this));
+            src.setPadding(0, Ui.dp(this, 3), 0, 0);
+            info.addView(src);
+            row.addView(info, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button del = new Button(this);
+            del.setText(t("Удалить", "Delete"));
+            del.setAllCaps(false);
+            del.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            del.setTextColor(Ui.onSurface(this));
+            del.setBackground(Ui.round(this, Ui.surfaceHigh(this), 20));
+            del.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
+            del.setMinimumWidth(0);
+            del.setMinWidth(0);
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            dlp.leftMargin = Ui.dp(this, 10);
+            row.addView(del, dlp);
+            del.setOnClickListener(v -> confirmRemovePin(pin, opened));
+            list.addView(row);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        opened[0] = new AlertDialog.Builder(this)
+                .setTitle(t("Закреплённые песни", "Pinned songs"))
+                .setView(scroll)
+                .setNegativeButton(t("Закрыть", "Close"), null)
+                .create();
+        opened[0].show();
+    }
+
+    private void confirmRemovePin(final Store.Pin pin, final AlertDialog[] opened) {
+        new AlertDialog.Builder(this)
+                .setTitle(t("Удалить закрепление?", "Remove pinned lyrics?"))
+                .setMessage((pin.title == null || pin.title.isEmpty()
+                        ? t("Без названия", "Untitled") : pin.title)
+                        + (pin.artist == null || pin.artist.isEmpty() ? "" : " — " + pin.artist)
+                        + "\n\n" + t("Трек снова будет искать текст автоматически.",
+                        "The track will use automatic lyrics search again."))
+                .setPositiveButton(t("Удалить", "Remove"), (d, w) -> {
+                    boolean ok = Store.unassignKey(MainActivity.this, pin.key);
+                    if (!ok) {
+                        toast(t("Не удалось удалить закрепление", "Could not remove the pin"));
+                        return;
+                    }
+                    MediaListener.reload();
+                    toast(t("Закрепление удалено", "Pin removed"));
+                    if (opened != null && opened[0] != null) {
+                        opened[0].dismiss();
+                    }
+                    ui.postDelayed(() -> {
+                        if (!uiAlive()) {
+                            return;
+                        }
+                        if (tab == 1) {
+                            showTab(1);
+                        }
+                        showPinnedDialog();
+                    }, 120);
+                })
+                .setNegativeButton(t("Отмена", "Cancel"), null)
+                .show();
     }
 
     /** Явная привязка через Shizuku — только по кнопке или после выдачи разрешения. */
