@@ -22,6 +22,8 @@ public final class Lrc {
     // [mm:ss], [mm:ss.xx], [mm:ss.xxx], [mm:ss:xx]
     private static final Pattern TIME =
             Pattern.compile("\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]");
+    private static final Pattern OFFSET =
+            Pattern.compile("\\[offset\\s*:\\s*([+-]?\\d+)\\s*\\]", Pattern.CASE_INSENSITIVE);
 
     private Lrc() {
     }
@@ -30,6 +32,14 @@ public final class Lrc {
         List<Line> out = new ArrayList<>();
         if (raw == null || raw.isEmpty()) {
             return out;
+        }
+        long offsetMs = 0L;
+        Matcher om = OFFSET.matcher(raw);
+        if (om.find()) {
+            try {
+                offsetMs = Long.parseLong(om.group(1));
+            } catch (Throwable ignored) {
+            }
         }
         for (String row : raw.split("\n")) {
             Matcher m = TIME.matcher(row);
@@ -49,7 +59,7 @@ public final class Lrc {
                         ms = Long.parseLong(frac.substring(0, 3));
                     }
                 }
-                times.add(min * 60000L + sec * 1000L + ms);
+                times.add(Math.max(0L, min * 60000L + sec * 1000L + ms + offsetMs));
                 tail = m.end();
             }
             if (times.isEmpty()) {

@@ -30,10 +30,10 @@ public final class Providers {
     /** Основной путь: возвращает LRC или null. */
     public static String resolve(Context c, String artist, String title, long durSec, String sessionLrc) {
         String pinned = Store.assigned(c, artist, title);
-        if (pinned != null && !pinned.trim().isEmpty()) {
+        if (isSynced(pinned)) {
             return pinned;
         }
-        if (sessionLrc != null && !sessionLrc.trim().isEmpty()) {
+        if (isSynced(sessionLrc)) {
             return sessionLrc;
         }
         for (Store.Provider p : Store.providers(c)) {
@@ -42,7 +42,7 @@ public final class Providers {
             }
             if ("lrclib".equals(p.type)) {
                 String lrc = LyricsApi.fetch(artist, title, durSec);
-                if (lrc != null && !lrc.trim().isEmpty()) {
+                if (isSynced(lrc)) {
                     return lrc;
                 }
             } else if ("http".equals(p.type) && p.url != null && !p.url.isEmpty()) {
@@ -52,12 +52,17 @@ public final class Providers {
                         .replace("{duration}", String.valueOf(durSec));
                 String body = LyricsApi.get(url);
                 String lrc = extractLrc(body);
-                if (lrc != null && !lrc.trim().isEmpty()) {
+                if (isSynced(lrc)) {
                     return lrc;
                 }
             }
         }
         return null;
+    }
+
+    /** Годится только текст, из которого получается хотя бы одна строка с таймкодом. */
+    static boolean isSynced(String raw) {
+        return raw != null && !Lrc.parse(raw).isEmpty();
     }
 
     /** Достаёт LRC из ответа провайдера: сырой текст или JSON с полем lyric/syncedLyrics. */

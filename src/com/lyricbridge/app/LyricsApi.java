@@ -36,19 +36,21 @@ public final class LyricsApi {
         String a = artist == null ? "" : artist.trim();
         String t = title.trim();
 
-        // 1. точное совпадение
-        StringBuilder exact = new StringBuilder("https://lrclib.net/api/get?track_name=").append(enc(t));
+        // 1. точное совпадение. Без исполнителя /api/get может вернуть
+        // одноимённую песню другого артиста, поэтому идём туда только когда
+        // исполнитель известен, и всё равно валидируем ответ.
         if (!a.isEmpty()) {
+            StringBuilder exact = new StringBuilder("https://lrclib.net/api/get?track_name=").append(enc(t));
             exact.append("&artist_name=").append(enc(a));
-        }
-        if (durationSec > 0) {
-            exact.append("&duration=").append(durationSec);
-        }
-        String body = get(exact.toString());
-        if (body != null) {
-            String synced = jsonString(body, "syncedLyrics");
-            if (synced != null && !synced.trim().isEmpty()) {
-                return synced;
+            if (durationSec > 0) {
+                exact.append("&duration=").append(durationSec);
+            }
+            String body = get(exact.toString());
+            if (body != null) {
+                String synced = pickBest("[" + body + "]", t, a, durationSec);
+                if (synced != null) {
+                    return synced;
+                }
             }
         }
 
@@ -88,7 +90,7 @@ public final class LyricsApi {
             c.setConnectTimeout(TIMEOUT_MS);
             c.setReadTimeout(TIMEOUT_MS);
             c.setRequestProperty("User-Agent", UA);
-            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("Accept", "*/*");
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) {
                 return null;
@@ -102,6 +104,9 @@ public final class LyricsApi {
             int n;
             while ((n = in.read(buf)) > 0) {
                 bos.write(buf, 0, n);
+                if (bos.size() > 2 * 1024 * 1024) {
+                    return null;
+                }
             }
             in.close();
             return new String(bos.toByteArray(), "UTF-8");
@@ -207,7 +212,24 @@ public final class LyricsApi {
         if (x.equals(y)) {
             return true;
         }
-        return x.length() >= 4 && y.length() >= 4 && (x.contains(y) || y.contains(x));
+        // Раньше здесь был contains: «Love» ошибочно совпадало с
+        // «Love Story». Допускаем только точное совпадение либо различие
+        // в издании/ремастере/feat.-суффиксе с ОДНОЙ стороны. Иначе
+        // «Song (Part 1)» и «Song (Part 2)» после обрезки скобок совпали бы.
+        String bx = baseTitle(a);
+        String by = baseTitle(b);
+        return (!bx.isEmpty() && bx.equals(y)) || (!by.isEmpty() && by.equals(x));
+    }
+
+    private static String baseTitle(String s) {
+        if (s == null) {
+            return "";
+        }
+        String low = s.toLowerCase(java.util.Locale.ROOT);
+        low = low.replaceFirst("\\s*[\\(\\[].*$", "");
+        low = low.replaceFirst("\\s+[-–—]\\s+.*$", "");
+        low = low.replaceFirst("\\s+(?:feat\\.?|ft\\.?)\\s+.*$", "");
+        return norm(low);
     }
 
     /**
@@ -231,15 +253,22 @@ public final class LyricsApi {
             String artistName = jsonString(o, "artistName");
             double dur = jsonNumber(o, "duration");
 
-            boolean sameTitle = titleMatches(trackName, wantTitle);
-            boolean sameArtist = wantArtist != null && !wantArtist.isEmpty()
-                    && titleMatches(artistName, wantArtist);
+            boolean artistKnown = wantArtist != null && !wantArtist.trim().isEmpty();
+            boolean sameTitle = artistKnown
+                    ? titleMatches(trackName, wantTitle)
+                    : norm(trackName).equals(norm(wantTitle));
+            boolean sameArtist = !artistKnown || titleMatches(artistName, wantArtist);
             boolean sameLen = wantSec > 0 && dur > 0 && Math.abs(Math.round(dur) - wantSec) <= 5;
 
             // Строгое совпадение по трём параметрам: название + исполнитель +
             // длительность. Если плеер не сообщил длительность, проверяем
             // только название и исполнителя - иначе текст не нашёлся бы никогда.
             boolean durationOk = wantSec <= 0 || sameLen;
+            // Если неизвестен исполнитель, без длительности проверить
+            // принадлежность трека невозможно — лучше не подставлять чужой текст.
+            if (!artistKnown && wantSec <= 0) {
+                continue;
+            }
             if (!sameTitle || !sameArtist || !durationOk) {
                 continue;
             }

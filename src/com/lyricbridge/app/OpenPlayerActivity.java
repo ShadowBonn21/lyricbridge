@@ -17,7 +17,7 @@ public class OpenPlayerActivity extends Activity {
             // Плеер не найден — открываем настройки приложения.
             try {
                 startActivity(new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
             } catch (Throwable ignored) {
             }
         }

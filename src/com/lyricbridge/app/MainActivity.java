@@ -45,6 +45,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        if (savedInstanceState != null) {
+            pendingLrcArtist = savedInstanceState.getString("pending_lrc_artist", "");
+            pendingLrcTitle = savedInstanceState.getString("pending_lrc_title", "");
+        }
         getWindow().setStatusBarColor(Ui.bg(this));
         getWindow().setNavigationBarColor(Ui.bg(this));
 
@@ -81,9 +85,23 @@ public class MainActivity extends Activity {
 
         setContentView(root);
         ShizukuHelper.init(this);
-        showTab(0);
+        // Слушатель результата разрешения должен пережить onPause: системный
+        // диалог Shizuku — отдельная Activity, и после него вызвается onResume.
+        ShizukuHelper.addListener(shizukuPermissionResult);
+        ShizukuHelper.addBinderReceivedListener(shizukuBinderReceived);
+        ShizukuHelper.addBinderDeadListener(shizukuBinderDead);
+        shizukuListenersAdded = true;
+        showTab(savedInstanceState == null ? 0 : savedInstanceState.getInt("tab", 0));
         checkUpdates();
         askNotifications();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        out.putInt("tab", tab);
+        out.putString("pending_lrc_artist", pendingLrcArtist);
+        out.putString("pending_lrc_title", pendingLrcTitle);
     }
 
     private LinearLayout.LayoutParams weight() {
@@ -132,6 +150,14 @@ public class MainActivity extends Activity {
         } else {
             buildAboutTab();
         }
+        // 60-Гц тикер нужен только на вкладке «Текст». Раньше после ухода
+        // на настройки и возврата он больше не перезапускался.
+        if (resumed) {
+            ui.removeCallbacks(fastTick);
+            if (index == 0) {
+                ui.post(fastTick);
+            }
+        }
     }
 
     // ================= вкладка «Текст» =================
@@ -148,13 +174,19 @@ public class MainActivity extends Activity {
     private Widgets.ControlIcon playIcon;
     private Object lastArt;
     private String lastIconPkg = "";
-    private boolean shizukuPollArmed;
-    private boolean shizukuPermAsked;
     private boolean updateChecked;
+    private boolean resumed;
+    private boolean shizukuListenersAdded;
+    private String pendingLrcArtist = "";
+    private String pendingLrcTitle = "";
     private static final String CURRENT_VERSION = "0.6.1";
     private static final String RELEASES_API =
             "https://api.github.com/repos/ShadowBonn21/lyricbridge/releases/latest";
     private LinearLayout warnBlock;
+
+    private boolean uiAlive() {
+        return !isFinishing() && !isDestroyed();
+    }
 
     private void refreshPlayerUi() {
         if (trackLine == null) {
@@ -175,7 +207,6 @@ public class MainActivity extends Activity {
             } else {
                 playerChip.setVisibility(View.VISIBLE);
                 if (!pkg.equals(lastIconPkg)) {
-                    lastIconPkg = pkg;
                     try {
                         android.content.pm.PackageManager pm = getPackageManager();
                         android.content.pm.ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
@@ -183,7 +214,12 @@ public class MainActivity extends Activity {
                         if (appIcon != null) {
                             appIcon.setImageDrawable(pm.getApplicationIcon(ai));
                         }
+                        lastIconPkg = pkg;
                     } catch (Throwable ignored) {
+                        if (appIcon != null) {
+                            appIcon.setImageDrawable(null);
+                        }
+                        playerChip.setText(pkg);
                     }
                 }
             }
@@ -205,8 +241,11 @@ public class MainActivity extends Activity {
     private void updateProgress() {
         long dur = MediaListener.snapDurSec * 1000L;
         long pos = MediaListener.snapPosMs;
-        if (MediaListener.snapPlaying) {
-            pos += android.os.SystemClock.elapsedRealtime() - MediaListener.snapWallMs;
+        long age = android.os.SystemClock.elapsedRealtime() - MediaListener.snapWallMs;
+        // Если служба умерла/отвалилась, не «доигрываем» старый снимок до конца
+        // трека: замороженный прогресс честнее выдуманного.
+        if (MediaListener.snapPlaying && MediaListener.connected && age >= 0 && age < 5000) {
+            pos += age;
         }
         if (pos < 0) {
             pos = 0;
@@ -259,6 +298,9 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
+                            if (!uiAlive()) {
+                                return;
+                            }
                             showUpdateDialog(tag.replaceFirst("^v", ""), url);
                         }
                     });
@@ -294,6 +336,9 @@ public class MainActivity extends Activity {
     }
 
     private void showUpdateDialog(String version, final String url) {
+        if (!uiAlive()) {
+            return;
+        }
         new AlertDialog.Builder(this)
                 .setTitle(t("Доступно обновление", "Update available"))
                 .setMessage(t("Вышла версия " + version + ". Скачать новую сборку?",
@@ -316,29 +361,35 @@ public class MainActivity extends Activity {
         warnBlock.setOrientation(LinearLayout.VERTICAL);
         {
             LinearLayout warn = Ui.card(this);
-            TextView wt = Ui.body(this, t(
-                    "Служба не запущена — текст не будет появляться.\n\n"
-                            + "Что сделать:\n"
-                            + "1. Откройте «Доступ к уведомлениям».\n"
-                            + "2. Найдите LyricBridge в списке и включите его.\n"
-                            + "3. Вернитесь сюда — статус обновится.\n"
-                            + "4. Если не помогло, нажмите «Перепривязать службу» в настройках.",
-                    "The service is not running — lyrics will not appear.\n\n"
-                            + "What to do:\n"
-                            + "1. Open Notification access.\n"
-                            + "2. Find LyricBridge in the list and enable it.\n"
-                            + "3. Come back — the status will update.\n"
-                            + "4. If it still fails, press Rebind service in settings."));
+            boolean accessGranted = listenerEnabled();
+            TextView wt = Ui.body(this, accessGranted
+                    ? t("Доступ к уведомлениям выдан, но служба не привязана — "
+                                    + "ColorOS не всегда поднимает её после перезагрузки.\n\n"
+                                    + "Нажмите кнопку ниже. На открывшемся экране переключите "
+                                    + "«Доступ к уведомлениям» выключить и снова включить. "
+                                    + "После возврата текст заработает.",
+                            "Notification access is granted, but the service is not bound — "
+                                    + "ColorOS does not always rebind it after a reboot.\n\n"
+                                    + "Tap the button below. On the opened screen switch "
+                                    + "Notification access off and on again. After returning, "
+                                    + "lyrics will work.")
+                    : t("Служба не запущена — текст не будет появляться.\n\n"
+                                    + "Что сделать:\n"
+                                    + "1. Откройте «Доступ к уведомлениям».\n"
+                                    + "2. Включите LyricBridge.\n"
+                                    + "3. Вернитесь сюда — статус обновится.\n"
+                                    + "4. Если не помогло, нажмите «Перепривязать службу» в настройках.",
+                            "The service is not running — lyrics will not appear.\n\n"
+                                    + "What to do:\n"
+                                    + "1. Open Notification access.\n"
+                                    + "2. Enable LyricBridge.\n"
+                                    + "3. Come back — the status will update.\n"
+                                    + "4. If it still fails, press Rebind service in settings."));
             wt.setTextColor(Ui.onSurface(this));
             warn.addView(wt);
             warnBlock.addView(warn);
             Button go = Ui.filled(this, t("Открыть доступ к уведомлениям", "Open notification access"));
-            go.setOnClickListener(v -> {
-                try {
-                    startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                } catch (Throwable ignored) {
-                }
-            });
+            go.setOnClickListener(v -> openNotificationAccessSettings());
             warnBlock.addView(go);
         }
         content.addView(warnBlock);
@@ -535,6 +586,11 @@ public class MainActivity extends Activity {
             toast(t("Сначала включите трек в плеере", "Play a track first"));
             return;
         }
+        // Запоминаем трек на момент открытия пикера. Пока пользователь
+        // выбирает файл, песня может смениться — чужие строки нельзя
+        // прикреплять к новому треку.
+        pendingLrcArtist = MediaListener.snapArtist == null ? "" : MediaListener.snapArtist;
+        pendingLrcTitle = MediaListener.snapTitle;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
         i.setType("*/*");
@@ -549,24 +605,83 @@ public class MainActivity extends Activity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_LRC && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            Uri uri = data.getData();
-            try {
-                InputStream in = getContentResolver().openInputStream(uri);
-                java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    bos.write(buf, 0, n);
-                }
-                in.close();
-                String lrc = new String(bos.toByteArray(), "UTF-8");
-                Store.assign(this, MediaListener.snapArtist, MediaListener.snapTitle, lrc);
-                MediaListener.reload();
-                toast(t("Текст сохранён для этого трека", "Lyrics saved for this track"));
-            } catch (Throwable ex) {
-                toast(t("Не удалось прочитать файл", "Cannot read the file"));
+            final Uri uri = data.getData();
+            final String ownerArtist = pendingLrcArtist;
+            final String ownerTitle = pendingLrcTitle;
+            pendingLrcArtist = "";
+            pendingLrcTitle = "";
+            if (ownerTitle == null || ownerTitle.isEmpty()) {
+                toast(t("Не удалось определить трек для файла", "Cannot determine the track for this file"));
+                return;
             }
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String lrc = null;
+                    try {
+                        lrc = readLrcFile(uri);
+                    } catch (Throwable ignored) {
+                    }
+                    final boolean invalid = lrc == null || Lrc.parse(lrc).isEmpty();
+                    final boolean saved = !invalid && Store.assign(MainActivity.this, ownerArtist, ownerTitle, lrc);
+                    final boolean reloadNeeded = saved
+                            && ownerArtist.equals(MediaListener.snapArtist == null ? "" : MediaListener.snapArtist)
+                            && ownerTitle.equals(MediaListener.snapTitle == null ? "" : MediaListener.snapTitle);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (reloadNeeded) {
+                                MediaListener.reload();
+                            }
+                            if (!uiAlive()) {
+                                return;
+                            }
+                            if (invalid) {
+                                toast(t("Файл не содержит синхронизированный LRC",
+                                        "The file is not a valid timed LRC"));
+                            } else if (saved) {
+                                toast(t("Текст сохранён для этого трека", "Lyrics saved for this track"));
+                            } else {
+                                toast(t("Не удалось сохранить текст", "Could not save lyrics"));
+                            }
+                        }
+                    });
+                }
+            }, "lrc-import").start();
         }
+    }
+
+    private String readLrcFile(Uri uri) throws Exception {
+        final int limit = 2 * 1024 * 1024;
+        InputStream in = getContentResolver().openInputStream(uri);
+        if (in == null) {
+            throw new java.io.IOException("openInputStream returned null");
+        }
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        try {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                if (bos.size() + n > limit) {
+                    throw new java.io.IOException("LRC file is too large");
+                }
+                bos.write(buf, 0, n);
+            }
+        } finally {
+            in.close();
+        }
+        byte[] b = bos.toByteArray();
+        if (b.length >= 3 && (b[0] & 0xff) == 0xEF && (b[1] & 0xff) == 0xBB
+                && (b[2] & 0xff) == 0xBF) {
+            return new String(b, 3, b.length - 3, "UTF-8");
+        }
+        if (b.length >= 2 && (b[0] & 0xff) == 0xFF && (b[1] & 0xff) == 0xFE) {
+            return new String(b, 2, b.length - 2, "UTF-16LE");
+        }
+        if (b.length >= 2 && (b[0] & 0xff) == 0xFE && (b[1] & 0xff) == 0xFF) {
+            return new String(b, 2, b.length - 2, "UTF-16BE");
+        }
+        return new String(b, "UTF-8");
     }
 
     private void searchLyrics() {
@@ -576,6 +691,7 @@ public class MainActivity extends Activity {
             toast(t("Сначала включите трек в плеере", "Play a track first"));
             return;
         }
+        final long targetDur = MediaListener.snapDurSec;
         toast(t("Ищу варианты…", "Searching…"));
         new Thread(new Runnable() {
             @Override
@@ -584,19 +700,24 @@ public class MainActivity extends Activity {
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        showHits(hits, artist, title);
+                        if (uiAlive()) {
+                            showHits(hits, artist, title, targetDur);
+                        }
                     }
                 });
             }
         }, "search").start();
     }
 
-    private void showHits(final List<Providers.Hit> hits, final String artist, final String title) {
+    private void showHits(final List<Providers.Hit> hits, final String artist,
+                          final String title, final long target) {
+        if (!uiAlive()) {
+            return;
+        }
         if (hits.isEmpty()) {
             toast(t("Ничего не найдено", "Nothing found"));
             return;
         }
-        long target = MediaListener.snapDurSec;
 
         ListView lv = new ListView(this);
         lv.setBackgroundColor(Ui.bg(this));
@@ -643,14 +764,15 @@ public class MainActivity extends Activity {
                 .setTitle(t("Выберите текст", "Choose lyrics"))
                 .setView(lv)
                 .setNeutralButton(t("Поиск вручную", "Search manually"),
-                        (dlg, w) -> promptSearch(artist, title))
+                        (dlg, w) -> promptSearch(artist, title, target))
                 .setNegativeButton(t("Отмена", "Cancel"), null)
                 .create();
         d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(Ui.accent(this)));
         lv.setOnItemClickListener((parent, view, position, id) -> {
-            Store.assign(MainActivity.this, artist, title, hits.get(position).lyric);
+            boolean saved = Store.assign(MainActivity.this, artist, title, hits.get(position).lyric);
             MediaListener.reload();
-            toast(t("Текст закреплён", "Lyrics pinned"));
+            toast(saved ? t("Текст закреплён", "Lyrics pinned")
+                    : t("Не удалось сохранить текст", "Could not save lyrics"));
             d.dismiss();
         });
         d.show();
@@ -659,7 +781,7 @@ public class MainActivity extends Activity {
     // ================= вкладка «Настройки» =================
 
     /** Ручной поиск: пользователь сам вводит запрос к базе. */
-    private void promptSearch(final String artist, final String title) {
+    private void promptSearch(final String artist, final String title, final long targetDur) {
         EditText input = new EditText(this);
         input.setHint(t("Исполнитель — название", "Artist — title"));
         input.setTextColor(Ui.onSurface(this));
@@ -679,7 +801,11 @@ public class MainActivity extends Activity {
                     toast(t("Ищу…", "Searching…"));
                     new Thread(() -> {
                         final List<Providers.Hit> hits = Providers.searchByQuery(q);
-                        runOnUiThread(() -> showHits(hits, artist, title));
+                        runOnUiThread(() -> {
+                            if (uiAlive()) {
+                                showHits(hits, artist, title, targetDur);
+                            }
+                        });
                     }, "search2").start();
                 })
                 .setNegativeButton(t("Отмена", "Cancel"), null)
@@ -687,13 +813,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean listenerEnabled() {
-        try {
-            String flat = Settings.Secure.getString(getContentResolver(),
-                    "enabled_notification_listeners");
-            return flat != null && flat.contains(getPackageName());
-        } catch (Throwable t) {
-            return false;
-        }
+        return ShizukuHelper.notificationAccessEnabled(this);
     }
 
     private boolean notifGranted() {
@@ -732,28 +852,26 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Открывает сразу карточку LyricBridge в настройках доступа, а не общий список. */
+    private void openNotificationAccessSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS);
+            i.putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME,
+                    new android.content.ComponentName(this, MediaListener.class).flattenToString());
+            startActivity(i);
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void buildSettingsTab() {
         // Если процесс запустился раньше Shizuku, binder приходит только по
-        // запросу — дёргаем его и перерисовываем вкладку, когда он появится.
+        // запросу. Статус обновится по OnBinderReceivedListener в onResume.
         if (!ShizukuHelper.available()) {
             ShizukuHelper.requestBinder(this);
-            if (!shizukuPermAsked) {
-                shizukuPermAsked = true;
-                try {
-                    requestPermissions(
-                            new String[]{"moe.shizuku.manager.permission.API_V23"}, 4242);
-                } catch (Throwable ignored) {
-                }
-            }
-            if (!shizukuPollArmed) {
-                shizukuPollArmed = true;
-                ui.postDelayed(() -> {
-                    shizukuPollArmed = false;
-                    if (tab == 1) {
-                        showTab(1);
-                    }
-                }, 1500);
-            }
         }
         content.addView(Ui.section(this, t("РАЗРЕШЕНИЯ", "PERMISSIONS")));
         LinearLayout perm = Ui.card(this);
@@ -761,7 +879,7 @@ public class MainActivity extends Activity {
                 "Without notification access the app cannot see the player.")));
         perm.addView(permRow(t("Доступ к уведомлениям", "Notification access"),
                 listenerEnabled(),
-                () -> openIntent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+                this::openNotificationAccessSettings));
         perm.addView(permRow(t("Разрешение на уведомления", "Notification permission"),
                 notifGranted(),
                 this::askNotifications));
@@ -804,10 +922,7 @@ public class MainActivity extends Activity {
                 if (MediaListener.connected) {
                     toast(t("Служба подключена", "Service connected"));
                 } else {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
-                    } catch (Throwable ignored) {
-                    }
+                    openNotificationAccessSettings();
                 }
                 showTab(1);
             }, 1800);
@@ -842,14 +957,15 @@ public class MainActivity extends Activity {
                 ShizukuHelper.requestBinder(this);
                 toast(t("Запрашиваю Shizuku — повторите через секунду",
                         "Requesting Shizuku — try again in a second"));
-                ui.postDelayed(() -> showTab(1), 1200);
+                ui.postDelayed(() -> {
+                    if (uiAlive() && tab == 1) {
+                        showTab(1);
+                    }
+                }, 1200);
                 return;
             }
             if (ShizukuHelper.hasPermission()) {
-                boolean ok = ShizukuHelper.bindSelf(this);
-                toast(ok ? t("Служба привязана через Shizuku", "Service bound via Shizuku")
-                        : t("Не удалось привязать", "Failed to bind"));
-                showTab(1);
+                bindThroughShizuku();
             } else {
                 ShizukuHelper.requestPermission();
             }
@@ -882,6 +998,74 @@ public class MainActivity extends Activity {
         content.addView(prov);
     }
 
+    /** Явная привязка через Shizuku — только по кнопке или после выдачи разрешения. */
+    private void bindThroughShizuku() {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean ok = ShizukuHelper.bindSelf(MainActivity.this);
+                runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!uiAlive()) {
+                            return;
+                        }
+                        toast(ok ? t("Служба привязана через Shizuku", "Service bound via Shizuku")
+                                : t("Не удалось привязать", "Failed to bind"));
+                        if (tab == 1) {
+                            showTab(1);
+                        }
+                    }
+                });
+            }
+        }, "shizuku-bind-ui").start();
+    }
+
+    private final rikka.shizuku.Shizuku.OnRequestPermissionResultListener shizukuPermissionResult =
+            new rikka.shizuku.Shizuku.OnRequestPermissionResultListener() {
+                @Override
+                public void onRequestPermissionResult(int requestCode, int grantResult) {
+                    if (requestCode != ShizukuHelper.REQUEST_CODE) {
+                        return;
+                    }
+                    if (grantResult == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        bindThroughShizuku();
+                    } else if (uiAlive()) {
+                        toast(t("Разрешение Shizuku не выдано", "Shizuku permission was not granted"));
+                        if (tab == 1) {
+                            showTab(1);
+                        }
+                    }
+                }
+            };
+
+    private final rikka.shizuku.Shizuku.OnBinderReceivedListener shizukuBinderReceived =
+            new rikka.shizuku.Shizuku.OnBinderReceivedListener() {
+                @Override
+                public void onBinderReceived() {
+                    if (!uiAlive()) {
+                        return;
+                    }
+                    if (ShizukuHelper.hasPermission()
+                            && ShizukuHelper.notificationAccessEnabled(MainActivity.this)
+                            && !MediaListener.connected) {
+                        bindThroughShizuku();
+                    } else if (tab == 1) {
+                        showTab(1);
+                    }
+                }
+            };
+
+    private final rikka.shizuku.Shizuku.OnBinderDeadListener shizukuBinderDead =
+            new rikka.shizuku.Shizuku.OnBinderDeadListener() {
+                @Override
+                public void onBinderDead() {
+                    if (uiAlive() && tab == 1) {
+                        showTab(1);
+                    }
+                }
+            };
+
     // ---- исключения ----
 
     private void showExcludedDialog() {
@@ -894,7 +1078,7 @@ public class MainActivity extends Activity {
             java.util.List<android.content.pm.ApplicationInfo> all =
                     pm.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA);
             java.util.List<android.content.pm.ApplicationInfo> sorted = new ArrayList<>(all);
-            sorted.removeIf(ai -> "com.netease.cloudmusic".equals(ai.packageName));
+            sorted.removeIf(ai -> getPackageName().equals(ai.packageName));
             sorted.sort((a, b) -> {
                 int ra = recent.indexOf(a.packageName);
                 int rb = recent.indexOf(b.packageName);
@@ -913,14 +1097,16 @@ public class MainActivity extends Activity {
             int sz = Ui.dp(this, 40);
             for (android.content.pm.ApplicationInfo ai : sorted) {
                 String p = ai.packageName;
-                pkgs.add(p);
-                labels.add((recent.contains(p) ? "★ " : "") + ai.loadLabel(pm) + "\n" + p);
                 try {
+                    String label = String.valueOf(ai.loadLabel(pm));
                     android.graphics.drawable.Drawable d = ai.loadIcon(pm);
                     d.setBounds(0, 0, sz, sz);
+                    pkgs.add(p);
+                    labels.add((recent.contains(p) ? "★ " : "") + label + "\n" + p);
                     icons.add(d);
                 } catch (Throwable t) {
-                    icons.add(null);
+                    // Без надежно прочитанного имени строку не добавляем,
+                    // иначе pkgs/labels разъедутся и ListView упадёт.
                 }
             }
         } catch (Throwable ignored) {
@@ -972,10 +1158,14 @@ public class MainActivity extends Activity {
                 .setTitle(t("Исключить приложения", "Exclude apps"))
                 .setView(lv)
                 .setPositiveButton(t("Сохранить", "Save"), (d, w) -> {
-                    java.util.Set<String> set = new java.util.LinkedHashSet<>();
+                    // Сохраняем исключения для пакетов, которых сейчас нет в
+                    // списке (удалённые/скрытые приложения), а не стираем их.
+                    java.util.Set<String> set = new java.util.LinkedHashSet<>(Store.excluded(this));
                     for (int i = 0; i < pkgs.size(); i++) {
                         if (checked[i]) {
                             set.add(pkgs.get(i));
+                        } else {
+                            set.remove(pkgs.get(i));
                         }
                     }
                     Store.setExcluded(this, set);
@@ -1060,6 +1250,10 @@ public class MainActivity extends Activity {
         url.setHintTextColor(Ui.onSurfaceVariant(this));
         url.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
         box.addView(url);
+        final boolean builtinLrclib = index >= 0 && "lrclib".equals(list.get(index).type);
+        if (builtinLrclib) {
+            url.setVisibility(View.GONE);
+        }
 
         box.addView(Ui.body(this, t("Плейсхолдеры: {artist}, {title}, {duration}. "
                         + "Ответ — LRC или JSON с полем lyric/syncedLyrics.",
@@ -1071,30 +1265,41 @@ public class MainActivity extends Activity {
             url.setText(list.get(index).url);
         }
 
-        new AlertDialog.Builder(this)
+        AlertDialog d = new AlertDialog.Builder(this)
                 .setTitle(index >= 0 ? t("Изменить провайдера", "Edit provider")
                         : t("Новый провайдер", "New provider"))
                 .setView(box)
-                .setPositiveButton(t("Сохранить", "Save"), (d, w) -> {
+                .setPositiveButton(t("Сохранить", "Save"), null)
+                .setNegativeButton(t("Отмена", "Cancel"), null)
+                .create();
+        d.setOnShowListener(x -> d.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
                     String n = name.getText().toString().trim();
                     String u = url.getText().toString().trim();
-                    if (n.isEmpty() || u.isEmpty()) {
+                    if (n.isEmpty() || (!builtinLrclib && u.isEmpty())) {
                         toast(t("Заполните оба поля", "Fill both fields"));
+                        return;
+                    }
+                    if (!builtinLrclib && !u.startsWith("https://")) {
+                        toast(t("URL должен начинаться с https://",
+                                "The URL must start with https://"));
                         return;
                     }
                     if (index >= 0) {
                         Store.Provider p = list.get(index);
                         p.name = n;
-                        p.url = u;
+                        if (!builtinLrclib) {
+                            p.url = u;
+                        }
                     } else {
                         list.add(new Store.Provider("http" + System.currentTimeMillis(), n, "http", u, true));
                     }
                     Store.setProviders(this, list);
                     MediaListener.reload();
+                    d.dismiss();
                     showProvidersDialog();
-                })
-                .setNegativeButton(t("Отмена", "Cancel"), null)
-                .show();
+                }));
+        d.show();
     }
 
     // ================= вкладка «О программе» =================
@@ -1197,6 +1402,9 @@ public class MainActivity extends Activity {
     // ================= служебное =================
 
     private void toast(String s) {
+        if (!uiAlive()) {
+            return;
+        }
         Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
     }
 
@@ -1204,6 +1412,21 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
                 != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            boolean asked = getSharedPreferences("cfg", MODE_PRIVATE)
+                    .getBoolean("notif_requested", false);
+            if (asked && !shouldShowRequestPermissionRationale(
+                    android.Manifest.permission.POST_NOTIFICATIONS)) {
+                // Разрешение отклонено навсегда: системный диалог больше не
+                // появится, поэтому ведём пользователя в настройки уведомлений.
+                try {
+                    startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName()));
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+            getSharedPreferences("cfg", MODE_PRIVATE).edit()
+                    .putBoolean("notif_requested", true).apply();
             requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 7);
         }
     }
@@ -1212,9 +1435,10 @@ public class MainActivity extends Activity {
     private final Runnable fastTick = new Runnable() {
         @Override
         public void run() {
-            if (tab == 0) {
+            if (tab == 0 && resumed) {
                 updateProgress();
-                ui.postDelayed(this, 16);
+                // В паузе не крутим экран на 60 Гц вхолостую.
+                ui.postDelayed(this, MediaListener.snapPlaying ? 16 : 250);
             }
         }
     };
@@ -1232,22 +1456,53 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        ui.removeCallbacks(refresher);
         ui.post(refresher);
-        ui.post(fastTick);
-        try {
-            android.service.notification.NotificationListenerService.requestRebind(
-                    new android.content.ComponentName(this, MediaListener.class));
-        } catch (Throwable ignored) {
+        ui.removeCallbacks(fastTick);
+        if (tab == 0) {
+            ui.post(fastTick);
         }
-        if (ShizukuHelper.available() && ShizukuHelper.hasPermission()) {
-            new Thread(() -> ShizukuHelper.bindSelf(this), "shizuku-bind").start();
+        // requestRebind нужен только когда слушатель реально не подключён.
+        // Не дёргаем систему на каждом возврате в уже работающее приложение.
+        if (ShizukuHelper.notificationAccessEnabled(this) && !MediaListener.connected) {
+            try {
+                android.service.notification.NotificationListenerService.requestRebind(
+                        new android.content.ComponentName(this, MediaListener.class));
+            } catch (Throwable ignored) {
+            }
+        }
+        // Автоматическая привязка через Shizuku допустима только если доступ к
+        // уведомлениям всё ещё включён пользователем. Отозванный доступ не
+        // возвращаем за его спиной — это делает только явная кнопка.
+        if (!MediaListener.connected && ShizukuHelper.notificationAccessEnabled(this)
+                && ShizukuHelper.available() && ShizukuHelper.hasPermission()) {
+            bindThroughShizuku();
+        }
+        if (tab == 1) {
+            // Обновляем галочки разрешений/статус службы после возврата из
+            // системных настроек.
+            showTab(1);
         }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        resumed = false;
         ui.removeCallbacks(refresher);
         ui.removeCallbacks(fastTick);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (shizukuListenersAdded) {
+            ShizukuHelper.removeListener(shizukuPermissionResult);
+            ShizukuHelper.removeBinderReceivedListener(shizukuBinderReceived);
+            ShizukuHelper.removeBinderDeadListener(shizukuBinderDead);
+            shizukuListenersAdded = false;
+        }
+        ui.removeCallbacksAndMessages(null);
+        super.onDestroy();
     }
 }

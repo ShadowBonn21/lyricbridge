@@ -2,6 +2,7 @@ package com.lyricbridge.app;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.util.AtomicFile;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -42,7 +43,8 @@ public final class Store {
 
     /** Язык берём из системы, без ручного переключателя. */
     public static boolean isRussian(Context c) {
-        return c.getResources().getConfiguration().locale.getLanguage().startsWith("ru");
+        return c.getResources().getConfiguration().getLocales().get(0)
+                .getLanguage().startsWith("ru");
     }
 
     // ---- исключённые приложения ----
@@ -71,23 +73,34 @@ public final class Store {
 
     public static List<Provider> providers(Context c) {
         List<Provider> out = new ArrayList<>();
+        String raw = p(c).getString("providers", null);
+        if (raw == null) {
+            out.add(defaultProvider());
+            return out;
+        }
         try {
-            JSONArray a = new JSONArray(p(c).getString("providers", ""));
+            JSONArray a = new JSONArray(raw);
             for (int i = 0; i < a.length(); i++) {
-                JSONObject o = a.getJSONObject(i);
-                out.add(new Provider(
-                        o.optString("id"),
-                        o.optString("name"),
-                        o.optString("type", "http"),
-                        o.optString("url"),
-                        o.optBoolean("enabled", true)));
+                try {
+                    JSONObject o = a.getJSONObject(i);
+                    out.add(new Provider(
+                            o.optString("id"),
+                            o.optString("name"),
+                            o.optString("type", "http"),
+                            o.optString("url"),
+                            o.optBoolean("enabled", true)));
+                } catch (Throwable ignored) {
+                    // Один повреждённый элемент не должен обнулять весь список.
+                }
             }
         } catch (Throwable ignored) {
-        }
-        if (out.isEmpty()) {
-            out.add(new Provider("lrclib", "lrclib.net", "lrclib", "", true));
+            out.add(defaultProvider());
         }
         return out;
+    }
+
+    private static Provider defaultProvider() {
+        return new Provider("lrclib", "lrclib.net", "lrclib", "", true);
     }
 
     public static void setProviders(Context c, List<Provider> list) {
@@ -121,7 +134,7 @@ public final class Store {
         return out;
     }
 
-    public static void markRecent(Context c, String pkg) {
+    public static synchronized void markRecent(Context c, String pkg) {
         if (pkg == null || pkg.isEmpty()) {
             return;
         }
@@ -146,23 +159,53 @@ public final class Store {
                 + "\u0000" + (title == null ? "" : title).trim().toLowerCase(Locale.ROOT);
     }
 
-    private static java.io.File assignFile(Context c) {
-        return new java.io.File(c.getFilesDir(), "assignments.json");
+    private static AtomicFile assignFile(Context c) {
+        return new AtomicFile(new java.io.File(c.getFilesDir(), "assignments.json"));
     }
 
-    private static JSONObject assignAll(Context c) {
-        try {
-            String s = new String(java.nio.file.Files.readAllBytes(assignFile(c).toPath()), "UTF-8");
-            return new JSONObject(s);
-        } catch (Throwable ignored) {
+    private static synchronized JSONObject assignAll(Context c) {
+        AtomicFile f = assignFile(c);
+        if (!f.getBaseFile().exists() && !new java.io.File(f.getBaseFile().getPath() + ".bak").exists()) {
+            return new JSONObject();
         }
-        return new JSONObject();
+        java.io.FileInputStream in = null;
+        try {
+            in = f.openRead();
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) > 0) {
+                bos.write(buf, 0, n);
+            }
+            return new JSONObject(new String(bos.toByteArray(), "UTF-8"));
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        } finally {
+            if (in != null) {
+                try {
+                    in.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
-    private static void assignSave(Context c, JSONObject o) {
+    private static synchronized boolean assignSave(Context c, JSONObject o) {
+        java.io.FileOutputStream out = null;
         try {
-            java.nio.file.Files.write(assignFile(c).toPath(), o.toString().getBytes("UTF-8"));
-        } catch (Throwable ignored) {
+            AtomicFile f = assignFile(c);
+            out = f.startWrite();
+            out.write(o.toString().getBytes("UTF-8"));
+            f.finishWrite(out);
+            return true;
+        } catch (Throwable t) {
+            if (out != null) {
+                try {
+                    assignFile(c).failWrite(out);
+                } catch (Throwable ignored) {
+                }
+            }
+            return false;
         }
     }
 
@@ -176,18 +219,19 @@ public final class Store {
         }
     }
 
-    public static void assign(Context c, String artist, String title, String lrc) {
+    public static synchronized boolean assign(Context c, String artist, String title, String lrc) {
         JSONObject all = assignAll(c);
         try {
             all.put(trackKey(artist, title), lrc);
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            return false;
         }
-        assignSave(c, all);
+        return assignSave(c, all);
     }
 
-    public static void unassign(Context c, String artist, String title) {
+    public static synchronized boolean unassign(Context c, String artist, String title) {
         JSONObject all = assignAll(c);
         all.remove(trackKey(artist, title));
-        assignSave(c, all);
+        return assignSave(c, all);
     }
 }

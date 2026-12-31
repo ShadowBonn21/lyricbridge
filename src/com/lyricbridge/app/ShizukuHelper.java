@@ -2,6 +2,11 @@ package com.lyricbridge.app;
 
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.ComponentName;
+import android.provider.Settings;
+
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 import rikka.shizuku.Shizuku;
 import rikka.shizuku.ShizukuProvider;
@@ -75,22 +80,122 @@ public final class ShizukuHelper {
         }
     }
 
+    public static void removeListener(Shizuku.OnRequestPermissionResultListener l) {
+        try {
+            Shizuku.removeRequestPermissionResultListener(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void addBinderReceivedListener(Shizuku.OnBinderReceivedListener l) {
+        try {
+            Shizuku.addBinderReceivedListener(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void removeBinderReceivedListener(Shizuku.OnBinderReceivedListener l) {
+        try {
+            Shizuku.removeBinderReceivedListener(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void addBinderDeadListener(Shizuku.OnBinderDeadListener l) {
+        try {
+            Shizuku.addBinderDeadListener(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static void removeBinderDeadListener(Shizuku.OnBinderDeadListener l) {
+        try {
+            Shizuku.removeBinderDeadListener(l);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /** Проверяет фактическую запись в настройках, а не только текст команды. */
+    public static boolean notificationAccessEnabled(Context c) {
+        try {
+            String flat = Settings.Secure.getString(c.getContentResolver(),
+                    "enabled_notification_listeners");
+            if (flat == null || flat.isEmpty()) {
+                return false;
+            }
+            ComponentName want = new ComponentName(c, MediaListener.class);
+            for (String part : flat.split(":")) {
+                ComponentName got = ComponentName.unflattenFromString(part);
+                if (want.equals(got)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     /** Выполняет shell-команду через Shizuku и возвращает вывод. */
     public static String run(String command) {
+        Process p = null;
         try {
-            Process p = Shizuku.newProcess(new String[]{"sh", "-c", command}, null, null);
-            java.io.InputStream in = p.getInputStream();
-            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            p = Shizuku.newProcess(new String[]{"sh", "-c", command}, null, null);
+            final java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            final java.io.ByteArrayOutputStream err = new java.io.ByteArrayOutputStream();
+            final java.io.InputStream stdout = p.getInputStream();
+            final java.io.InputStream stderr = p.getErrorStream();
+            Thread tOut = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    copyStream(stdout, out);
+                }
+            });
+            Thread tErr = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    copyStream(stderr, err);
+                }
+            });
+            tOut.start();
+            tErr.start();
+            boolean finished = p.waitFor(15, TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroy();
+                return "error: timeout";
+            }
+            tOut.join(1000);
+            tErr.join(1000);
+            String so = new String(out.toByteArray(), "UTF-8").trim();
+            String se = new String(err.toByteArray(), "UTF-8").trim();
+            return (se + " " + so).trim();
+        } catch (Throwable t) {
+            return "error: " + t;
+        } finally {
+            if (p != null) {
+                try {
+                    p.destroy();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    private static void copyStream(java.io.InputStream in, java.io.ByteArrayOutputStream out) {
+        try {
             byte[] buf = new byte[4096];
             int n;
             while ((n = in.read(buf)) > 0) {
-                bos.write(buf, 0, n);
+                if (out.size() > 256 * 1024) {
+                    break;
+                }
+                out.write(buf, 0, n);
             }
-            in.close();
-            p.waitFor();
-            return new String(bos.toByteArray(), "UTF-8");
-        } catch (Throwable t) {
-            return "error: " + t;
+        } catch (Throwable ignored) {
+        } finally {
+            try {
+                in.close();
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -98,6 +203,7 @@ public final class ShizukuHelper {
     public static boolean bindSelf(Context c) {
         String comp = c.getPackageName() + "/com.lyricbridge.app.MediaListener";
         String out = run("cmd notification allow_listener " + comp);
-        return !out.toLowerCase().contains("error");
+        return notificationAccessEnabled(c)
+                && !out.toLowerCase(Locale.ROOT).contains("error");
     }
 }
