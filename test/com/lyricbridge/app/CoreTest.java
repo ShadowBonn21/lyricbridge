@@ -75,8 +75,8 @@ public final class CoreTest {
         String n = MediaListener.normalizedForDisplay(raw, "Title", out);
         check("normalized not null", n != null && !out.isEmpty());
         check("intro title at zero", out.get(0).timeMs == 0 && out.get(0).text.equals("Title"));
-        check("title repeated at 500ms to trigger panel",
-                out.get(1).timeMs == 500 && out.get(1).text.equals("Title"));
+        check("title repeated at 800ms to trigger panel",
+                out.get(1).timeMs == 800 && out.get(1).text.equals("Title"));
         check("no duplicate first-line preview", out.get(2).timeMs == 20000
                 && out.get(2).text.equals("First real line"));
         check("first line only once", countText(out, "First real line") == 1);

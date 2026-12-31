@@ -29,6 +29,8 @@ public class MediaListener extends NotificationListenerService
         implements MediaSessionManager.OnActiveSessionsChangedListener {
 
     private static final String TAG = "LyricBridge";
+    /** Пауза перед служебной строкой-названием: ColorOS реагирует на смену строки. */
+    private static final long TITLE_TRIGGER_MS = 800L;
     /** true, когда служба реально подключена системой (для статуса в UI). */
     public static volatile boolean connected;
     public static volatile String snapArtist = "";
@@ -572,7 +574,7 @@ public class MediaListener extends NotificationListenerService
     }
 
     /**
-     * Через 500 мс после старта трека публикуем строку с названием как
+     * Через 800 мс после старта трека публикуем строку с названием как
      * текущую строку текста. ColorOS рисует панель по факту смены строки —
      * без этого она появляется только на первом куплете.
      */
@@ -586,7 +588,7 @@ public class MediaListener extends NotificationListenerService
                     }
                     if (realLyrics) {
                         // Настоящий LRC уже есть. Переопубликовываем метаданные
-                        // в 500 мс, пока на экране всё ещё название, чтобы
+                        // в 800 мс, пока на экране всё ещё название, чтобы
                         // ColorOS гарантированно нарисовал панель. Сам LRC и
                         // его таймкоды при этом не меняются.
                         int idx = Lrc.indexAt(lines, snapPosMs);
@@ -597,7 +599,7 @@ public class MediaListener extends NotificationListenerService
                             return; // уже начался настоящий текст
                         }
                     } else {
-                        String stub = "[00:00.50]" + ttl;
+                        String stub = Lrc.timeTag(TITLE_TRIGGER_MS) + ttl;
                         List<Lrc.Line> parsed = Lrc.parse(stub);
                         if (parsed.isEmpty()) {
                             return;
@@ -612,7 +614,7 @@ public class MediaListener extends NotificationListenerService
                     Log.i(TAG, realLyrics ? "title line republished" : "title line published");
                 }
             }
-        }, 500);
+        }, TITLE_TRIGGER_MS);
     }
 
     private int fetchGen;
@@ -701,11 +703,11 @@ public class MediaListener extends NotificationListenerService
         }
         StringBuilder sb = new StringBuilder();
         sb.append("[00:00.00]").append(title).append('\n');
-        if (parsed.get(0).timeMs > 500) {
-            // Повторяем ИМЕННО НАЗВАНИЕ на 500 мс: ColorOS рисует панель
+        if (parsed.get(0).timeMs > TITLE_TRIGGER_MS) {
+            // Повторяем ИМЕННО НАЗВАНИЕ на 800 мс: ColorOS рисует панель
             // после смены строки. Это не дубликат первой строки песни —
-            // до 00:00.50 на экране по-прежнему только название.
-            sb.append("[00:00.50]").append(title).append('\n');
+            // до 00:00.80 на экране по-прежнему только название.
+            sb.append(Lrc.timeTag(TITLE_TRIGGER_MS)).append(title).append('\n');
         }
         for (Lrc.Line ln : parsed) {
             sb.append(Lrc.timeTag(ln.timeMs)).append(ln.text).append('\n');
