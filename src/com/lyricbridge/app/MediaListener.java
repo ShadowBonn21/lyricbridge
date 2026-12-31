@@ -585,21 +585,31 @@ public class MediaListener extends NotificationListenerService
                         return;
                     }
                     if (realLyrics) {
-                        return; // настоящий текст уже загрузился
+                        // Настоящий LRC уже есть. Переопубликовываем метаданные
+                        // в 500 мс, пока на экране всё ещё название, чтобы
+                        // ColorOS гарантированно нарисовал панель. Сам LRC и
+                        // его таймкоды при этом не меняются.
+                        int idx = Lrc.indexAt(lines, snapPosMs);
+                        boolean titleOnly = idx < 0
+                                || (lines != null && idx < lines.size()
+                                && lines.get(idx).text.equals(ttl));
+                        if (!titleOnly) {
+                            return; // уже начался настоящий текст
+                        }
+                    } else {
+                        String stub = "[00:00.50]" + ttl;
+                        List<Lrc.Line> parsed = Lrc.parse(stub);
+                        if (parsed.isEmpty()) {
+                            return;
+                        }
+                        lines = parsed;
+                        lrcRaw = stub;
                     }
-                    String stub = "[00:00.50]" + ttl;
-                    List<Lrc.Line> parsed = Lrc.parse(stub);
-                    if (parsed.isEmpty()) {
-                        return;
-                    }
-                    lines = parsed;
-                    lrcRaw = stub;
                     lyricsRev++;
-                    realLyrics = false;
                     lastIndex = Integer.MIN_VALUE;
                     lastMetaSig = "";
                     forcePush = true;
-                    Log.i(TAG, "title line published");
+                    Log.i(TAG, realLyrics ? "title line republished" : "title line published");
                 }
             }
         }, 500);
@@ -674,11 +684,10 @@ public class MediaListener extends NotificationListenerService
     }
 
     /**
-     * ColorOS при индексе 0 может показать название вместо строки текста,
-     * поэтому в начало добавляем название на 00:00.00 и первую строку на
-     * 00:00.50. При этом исходные времена НЕ выбрасываем: если первая строка
-     * начинается позже 500 мс, она остаётся и на своём месте (повтор той же
-     * строки не виден, зато таймлайн текста после вступления корректен).
+     * До старта настоящего текста показываем название песни на 00:00.00.
+     * Первую строку заранее не дублируем: все строки LRC остаются на своих
+     * оригинальных таймкодах. ColorOS при индексе 0 показывает название —
+     * именно это и нужно до начала вокала.
      */
     static String normalizedForDisplay(String raw, String ttl, List<Lrc.Line> out) {
         List<Lrc.Line> parsed = Lrc.parse(raw);
@@ -690,25 +699,16 @@ public class MediaListener extends NotificationListenerService
             out.addAll(parsed);
             return raw;
         }
-        long firstAt = parsed.get(0).timeMs;
         StringBuilder sb = new StringBuilder();
         sb.append("[00:00.00]").append(title).append('\n');
-        if (firstAt <= 500) {
-            // Песня начинается почти сразу: сдвигаем весь таймлайн так, чтобы
-            // первая строка встала на 500 мс после названия. Все следующие
-            // строки сохраняем и соблюдаем их взаимный порядок.
-            long shift = 500 - firstAt;
-            for (Lrc.Line ln : parsed) {
-                sb.append(Lrc.timeTag(ln.timeMs + shift)).append(ln.text).append('\n');
-            }
-        } else {
-            // Длинное вступление: показываем первую строку заранее (ColorOS
-            // иначе не рисует панель до первого куплета), но оригинальные
-            // таймкоды всех строк, включая первую, не теряем.
-            sb.append("[00:00.50]").append(parsed.get(0).text).append('\n');
-            for (Lrc.Line ln : parsed) {
-                sb.append(Lrc.timeTag(ln.timeMs)).append(ln.text).append('\n');
-            }
+        if (parsed.get(0).timeMs > 500) {
+            // Повторяем ИМЕННО НАЗВАНИЕ на 500 мс: ColorOS рисует панель
+            // после смены строки. Это не дубликат первой строки песни —
+            // до 00:00.50 на экране по-прежнему только название.
+            sb.append("[00:00.50]").append(title).append('\n');
+        }
+        for (Lrc.Line ln : parsed) {
+            sb.append(Lrc.timeTag(ln.timeMs)).append(ln.text).append('\n');
         }
         out.addAll(Lrc.parse(sb.toString()));
         return sb.toString();
@@ -904,6 +904,20 @@ public class MediaListener extends NotificationListenerService
                 lastPushSpeed = curSpeed;
                 Log.i(TAG, "position jump, republish pos=" + posMs);
             }
+        } else if (lastPushState == PlaybackState.STATE_PAUSED
+                && !curPlaying && lastPushPos >= 0
+                && Math.abs(posMs - lastPushPos) > 500) {
+            // Перемотка/рестарт штатными кнопками плеера, пока он на паузе:
+            // состояние proxy тоже нужно сдвинуть, иначе ползунок и текст
+            // остаются на старой позиции.
+            jumpGen++;
+            lastMetaSig = "";
+            lastIndex = Integer.MIN_VALUE;
+            forcePush = true;
+            lastPushPos = posMs;
+            lastPushWallMs = now;
+            lastPushSpeed = 0f;
+            Log.i(TAG, "paused position jump, republish pos=" + posMs);
         }
 
         String line = null;
@@ -1147,11 +1161,12 @@ public class MediaListener extends NotificationListenerService
         // инициализирует слой текста.
         ensureProxy();
         String head = line != null && !line.isEmpty() ? line : title;
+        int curIdx = Lrc.indexAt(lines, posMs);
 
         String sig = trackKey + "\u0000" + (hasLyrics ? head : "-") + "\u0000"
                 + lrcRaw + "\u0000" + lyricsRev + "\u0000" + artUri + "\u0000"
                 + artLoadedFor + "\u0000" + (artBitmap != null) + "\u0000" + artSeq
-                + "\u0000" + durMs + "\u0000" + jumpGen;
+                + "\u0000" + durMs + "\u0000" + jumpGen + "\u0000" + curIdx;
 
         // Обложку пробуем загрузить независимо от того, изменилась ли
         // сигнатура: URI может прийти отдельным сообщением, а неудачная

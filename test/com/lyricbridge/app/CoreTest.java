@@ -75,24 +75,26 @@ public final class CoreTest {
         String n = MediaListener.normalizedForDisplay(raw, "Title", out);
         check("normalized not null", n != null && !out.isEmpty());
         check("intro title at zero", out.get(0).timeMs == 0 && out.get(0).text.equals("Title"));
-        check("first preview at 500ms", out.get(1).timeMs == 500
-                && out.get(1).text.equals("First real line"));
-        check("original first timestamp preserved", hasLine(out, 20000, "First real line"));
+        check("title repeated at 500ms to trigger panel",
+                out.get(1).timeMs == 500 && out.get(1).text.equals("Title"));
+        check("no duplicate first-line preview", out.get(2).timeMs == 20000
+                && out.get(2).text.equals("First real line"));
+        check("first line only once", countText(out, "First real line") == 1);
         check("second line preserved", hasLine(out, 25000, "Second line"));
 
         out.clear();
         MediaListener.normalizedForDisplay("[00:00.00]Starts now\n[00:10.00]Next", "Title", out);
-        check("zero-start gets title then lyric at 500", out.size() == 3
-                && out.get(0).timeMs == 0 && out.get(1).timeMs == 500
-                && out.get(2).timeMs == 10500);
+        check("zero-start keeps lyric at zero", out.size() == 3
+                && out.get(0).timeMs == 0 && out.get(1).timeMs == 0
+                && out.get(1).text.equals("Starts now") && out.get(2).timeMs == 10000);
 
         out.clear();
         MediaListener.normalizedForDisplay("[00:00.30]A\n[00:00.40]B\n[00:00.60]C", "Title", out);
         check("early multiple lines preserved in order", out.size() == 4
                 && out.get(0).timeMs == 0 && out.get(0).text.equals("Title")
-                && out.get(1).timeMs == 500 && out.get(1).text.equals("A")
-                && out.get(2).timeMs == 600 && out.get(2).text.equals("B")
-                && out.get(3).timeMs == 800 && out.get(3).text.equals("C"));
+                && out.get(1).timeMs == 300 && out.get(1).text.equals("A")
+                && out.get(2).timeMs == 400 && out.get(2).text.equals("B")
+                && out.get(3).timeMs == 600 && out.get(3).text.equals("C"));
 
         out.clear();
         check("invalid LRC returns null",
@@ -113,6 +115,16 @@ public final class CoreTest {
             }
         }
         return false;
+    }
+
+    private static int countText(List<Lrc.Line> lines, String text) {
+        int n = 0;
+        for (Lrc.Line l : lines) {
+            if (l.text.equals(text)) {
+                n++;
+            }
+        }
+        return n;
     }
 
     private static void check(String name, boolean ok) {
