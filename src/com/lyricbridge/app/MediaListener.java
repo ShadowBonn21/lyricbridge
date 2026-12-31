@@ -296,6 +296,38 @@ public class MediaListener extends NotificationListenerService
             }
 
             @Override
+            public void onPlaybackStateChanged(PlaybackState state) {
+                if (!isCurrentController(token, pkg) || state == null
+                        || state.getState() != PlaybackState.STATE_PLAYING) {
+                    return;
+                }
+                // После смены трека плеер ещё несколько раз присылает
+                // PlaybackState (BUFFERING → PLAYING, обновление позиции).
+                // Каждый такой апдейт поднимает его сессию выше нашей в
+                // MediaSessionStack, и ColorOS переключает карточку на плеер:
+                // название на локскрине исчезает до первого куплета.
+                // Пока идёт вступление (на экране только название), сразу
+                // возвращаем нашу proxy-сессию наверх. Когда начался реальный
+                // текст, линию двигают обычные обновления метаданных.
+                boolean titlePhase;
+                synchronized (MediaListener.this) {
+                    titlePhase = isTitlePhaseLocked();
+                    if (titlePhase) {
+                        forcePush = true;
+                        // Недостаточно переставить только PlaybackState:
+                        // ColorOS выбирает карточку по последнему изменению
+                        // метаданных. Переопубликовываем proxy-метаданные,
+                        // чтобы вступление снова показывало нашу панель с
+                        // названием, а не нативную карточку плеера.
+                        lastMetaSig = "";
+                    }
+                }
+                if (titlePhase) {
+                    refresh();
+                }
+            }
+
+            @Override
             public void onSessionDestroyed() {
                 // У каждого контроллера свой callback: запоздалое событие
                 // старой сессии не должно сбрасывать уже выбранную новую.
@@ -308,6 +340,23 @@ public class MediaListener extends NotificationListenerService
         controllerCallback = cb;
         picked.registerCallback(cb, handler);
         onTrack(picked.getMetadata());
+    }
+
+    /** true, пока текущая строка LRC — служебное название до первого куплета. */
+    private boolean isTitlePhaseLocked() {
+        if (title == null || title.isEmpty()) {
+            return false;
+        }
+        List<Lrc.Line> cur = lines;
+        if (cur == null || cur.isEmpty()) {
+            return true;
+        }
+        int titleLines = 0;
+        while (titleLines < cur.size() && cur.get(titleLines).text.equals(title)) {
+            titleLines++;
+        }
+        int idx = Lrc.indexAt(cur, snapPosMs);
+        return idx < titleLines;
     }
 
     /** Выбирает играющего кандидата; при равенстве оставляет текущий плеер. */
