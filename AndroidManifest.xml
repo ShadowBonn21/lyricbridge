@@ -51,6 +51,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="com.lyricbridge.app.ProxyButtonReceiver"
+            android:exported="false" />
+
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
             android:authorities="com.netease.cloudmusic.shizuku"
@@ -64,7 +68,6 @@
             android:value="true" />
     </application>
 </manifest>
-
 
 
 

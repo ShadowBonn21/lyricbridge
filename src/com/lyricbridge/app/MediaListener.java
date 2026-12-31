@@ -59,6 +59,40 @@ public class MediaListener extends NotificationListenerService
             }
         }
     }
+
+    static MediaListener getInstance() {
+        return instance;
+    }
+
+    /** Media-кнопки, пришедшие в proxy-сессию, пересылаем настоящему плееру. */
+    void handleHardwareKey(int keyCode) {
+        if (controller == null) {
+            return;
+        }
+        switch (keyCode) {
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:
+                fwd(0);
+                break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE:
+            case android.view.KeyEvent.KEYCODE_MEDIA_STOP:
+                fwd(1);
+                break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT:
+                fwd(2);
+                break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                fwd(3);
+                break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case android.view.KeyEvent.KEYCODE_HEADSETHOOK: {
+                PlaybackState st = controller.getPlaybackState();
+                fwd(st != null && st.getState() == PlaybackState.STATE_PLAYING ? 1 : 0);
+                break;
+            }
+            default:
+                break;
+        }
+    }
     private static final String CHANNEL_ID = "lyrics";
     private static final int NOTIF_ID = 42;
 
@@ -111,6 +145,8 @@ public class MediaListener extends NotificationListenerService
     private int publishSeq;
     private int lyricsRev;
     private boolean realLyrics;
+    /** Последние отправленные метаданные — для мягкого переподтверждения карточки. */
+    private volatile MediaMetadata lastProxyMetadata;
 
     /** Принудительная переопубликация: заставляет SystemUI перечитать текст. */
     private final Runnable invalidate = new Runnable() {
@@ -306,24 +342,20 @@ public class MediaListener extends NotificationListenerService
                 // Каждый такой апдейт поднимает его сессию выше нашей в
                 // MediaSessionStack, и ColorOS переключает карточку на плеер:
                 // название на локскрине исчезает до первого куплета.
-                // Пока идёт вступление (на экране только название), сразу
-                // возвращаем нашу proxy-сессию наверх. Когда начался реальный
-                // текст, линию двигают обычные обновления метаданных.
+                // Пока идёт вступление, переподтверждаем карточку ТЕМИ ЖЕ
+                // метаданными (без нового songId). SystemUI не перезагружает
+                // LRC заново и не моргает, но наша сессия снова становится
+                // актуальной после обновления плеера.
                 boolean titlePhase;
                 synchronized (MediaListener.this) {
                     titlePhase = isTitlePhaseLocked();
-                    if (titlePhase) {
-                        forcePush = true;
-                        // Недостаточно переставить только PlaybackState:
-                        // ColorOS выбирает карточку по последнему изменению
-                        // метаданных. Переопубликовываем proxy-метаданные,
-                        // чтобы вступление снова показывало нашу панель с
-                        // названием, а не нативную карточку плеера.
-                        lastMetaSig = "";
-                    }
                 }
-                if (titlePhase) {
-                    refresh();
+                MediaMetadata same = lastProxyMetadata;
+                if (titlePhase && same != null && proxy != null) {
+                    try {
+                        proxy.setMetadata(same);
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
 
@@ -453,6 +485,7 @@ public class MediaListener extends NotificationListenerService
             realLyrics = false;
             lastIndex = Integer.MIN_VALUE;
             lastMetaSig = "";
+            lastProxyMetadata = null;
             jumpGen = 0;
             forcePush = false;
             title = "";
@@ -530,6 +563,7 @@ public class MediaListener extends NotificationListenerService
                 lrcRaw = null;
                 lastIndex = Integer.MIN_VALUE;
                 lastMetaSig = "";
+                lastProxyMetadata = null;
                 lyricsRev++;
                 realLyrics = false;
                 artBitmap = null;
@@ -794,6 +828,7 @@ public class MediaListener extends NotificationListenerService
             realLyrics = false;
             lastIndex = Integer.MIN_VALUE;
             lastMetaSig = "";
+            lastProxyMetadata = null;
             lastPushState = -1;
             lastPushPos = -1;
             lastPushSpeed = 0f;
@@ -1072,6 +1107,12 @@ public class MediaListener extends NotificationListenerService
             // Активность сессии задаём до активации: после setActive система её меняет.
             proxy.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
                     | MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
+            // Свой media-button receiver нужен, чтобы аппаратные кнопки,
+            // попавшие в proxy-сессию, пересылались реальному плееру, а не
+            // терялись.
+            proxy.setMediaButtonReceiver(PendingIntent.getBroadcast(this, 0,
+                    new Intent(this, ProxyButtonReceiver.class),
+                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
             proxy.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
@@ -1269,7 +1310,9 @@ public class MediaListener extends NotificationListenerService
             if (durMs > 0) {
                 mb.putLong(MediaMetadata.METADATA_KEY_DURATION, durMs);
             }
-            proxy.setMetadata(mb.build());
+            MediaMetadata built = mb.build();
+            lastProxyMetadata = built;
+            proxy.setMetadata(built);
             Log.i(TAG, "PUB pos=" + posMs + " lyrics=" + hasLyrics + " head=" + head);
         }
 
