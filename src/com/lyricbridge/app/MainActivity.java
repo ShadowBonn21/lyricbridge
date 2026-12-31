@@ -183,7 +183,7 @@ public class MainActivity extends Activity {
     private boolean shizukuListenersAdded;
     private String pendingLrcArtist = "";
     private String pendingLrcTitle = "";
-    private static final String CURRENT_VERSION = "0.6.1";
+    private static final String CURRENT_VERSION = "1.0.0";
     private static final String RELEASES_API =
             "https://api.github.com/repos/ShadowBonn21/lyricbridge/releases/latest";
     private LinearLayout warnBlock;
@@ -1611,7 +1611,7 @@ public class MainActivity extends Activity {
     private void buildAboutTab() {
         content.addView(Ui.section(this, t("О ПРОГРАММЕ", "ABOUT")));
         LinearLayout card = Ui.card(this);
-        TextView name = Ui.body(this, "LyricBridge v0.6.1 Beta");
+        TextView name = Ui.body(this, "LyricBridge v1.0.0");
         name.setTextColor(Ui.onSurface(this));
         name.setTypeface(Typeface.DEFAULT_BOLD);
         card.addView(name);
@@ -1686,9 +1686,10 @@ public class MainActivity extends Activity {
         content.addView(Ui.section(this, t("ЛИЦЕНЗИЯ", "LICENSE")));
         LinearLayout lic = Ui.card(this);
         lic.addView(Ui.body(this, t(
-                "Проект распространяется по лицензии MIT. Используйте на своём устройстве. "
-                        + "Приложение не модифицирует плееры и не обходит их защиту.",
-                "Licensed under the MIT License. Use it on your own device. "
+                "Проект распространяется по лицензии GNU GPL v3. Исходный код открыт. "
+                        + "Используйте на своём устройстве. Приложение не модифицирует плееры "
+                        + "и не обходит их защиту.",
+                "Licensed under the GNU GPL v3. Source code is open. Use it on your own device. "
                         + "The app does not modify players and does not bypass their protection.")));
         content.addView(lic);
     }

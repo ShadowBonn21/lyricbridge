@@ -12,30 +12,20 @@ Author: **[@shadow1_bonnie](https://t.me/shadow1_bonnie)**
 
 ---
 
-## What's new in 0.6
+## What's new in 1.0.0
 
-A major interface and feature update.
+The first stable release of LyricBridge.
 
-**Interface**
-- Material You design: colors come from the system palette and match the device theme.
-- Three tabs instead of one long screen: Lyrics, Settings, About.
-- Language is detected automatically from the system (Russian / English / others); the manual switch is gone.
-- A modern player-style Now Playing card: cover as the background, the playing app's icon, title and artist, smooth progress, time and controls.
-- Play/pause, next and previous buttons right inside the app, plus one-tap jump to the player.
+**Added**
+- A live lyrics block in the Lyrics tab: the current line and its neighbours update in real time, just like on the lockscreen.
+- If lrclib finds nothing, enter a song title and artist manually and search again.
+- A pinned songs list in Settings with the source ("lrclib — alternate lyrics" or "Local .lrc") and a separate remove button for every song.
+- The song title stays reliably on the lockscreen until the real lyrics start, including after switching tracks.
 
-**Lyrics**
-- Load local `.lrc` files.
-- Search lrclib with artist, duration and match percentage; the chosen variant is **pinned permanently** to the track and used in any player.
-- Manual search with a free-form query.
-- Source chain: pinned lyrics → local file → player metadata → cache → providers in order.
-
-**Settings**
-- Exclude apps: metadata from selected apps is ignored.
-- App icons in the exclusion list; recently seen apps are marked and moved to the top.
-- Custom API providers: add, edit, enable/disable and reorder.
-- Permissions section that marks what has already been granted.
-- Shizuku: automatic service binding after reboot when permission is granted.
-- Service and Shizuku statuses get a check mark once connected.
+**Fixed**
+- The title no longer flickers and the lyrics panel no longer disappears when switching tracks.
+- Improved media-session selection, play/pause/next/prev/seek, restart and seek handling.
+- Safer LRC loading, caching, pinned-lyrics storage and revoked-access handling.
 
 ---
 
@@ -135,7 +125,7 @@ test/                   lyrics matching unit test
 - Works **only on ColorOS** (uses its whitelist and metadata keys).
 - Package masking is a forced measure: without root the lyric layer cannot be enabled otherwise.
 - Tapping the system media card opens this app — Android does not allow replacing that intent; the app has its own button to jump to the player.
-- For tracks with an instrumental intro the panel may appear from the first real lyric line.
+- Until the first real line, the song title is shown on screen; the first line appears at its exact timestamp.
 - Lyrics are matched by title, artist and duration; rare editions and remixes may not be found.
 - The lyrics cache is stored locally, so found tracks open instantly and offline.
 
@@ -145,6 +135,10 @@ test/                   lyrics matching unit test
 
 The project does not modify players and does not bypass their protection: it reads public `MediaSession` metadata and shows lyrics in its own session. Use it on your own device.
 
+## License
+
+Licensed under the [GNU GPL v3](LICENSE).
+
 ---
 
-Made by **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v0.6.1 Beta
+Made by **[@shadow1_bonnie](https://t.me/shadow1_bonnie)** · LyricBridge v1.0.0
